@@ -1,0 +1,2607 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>ssh-agent · 服务端管理台</title>
+<style>
+  :root {
+    --bg: #ebebe9;
+    --card: #ffffff;
+    --ink: #1b1b1d;
+    --muted: #8b8b90;
+    --line: #e9e9e6;
+    --line-soft: #f2f2ef;
+    --fill: #f6f6f3;
+    --blue: #3f6df5;
+    --green: #2f9e63;
+    --red: #cf4a3f;
+    --orange: #d9822b;
+    --purple: #5b45e8;
+    --r: 22px;
+    --sh: 0 1px 2px rgba(20,20,25,.04), 0 8px 26px rgba(20,20,25,.05);
+    --sh-pop: 0 2px 6px rgba(20,20,25,.06), 0 30px 70px rgba(20,20,25,.16);
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0; background: var(--bg); color: var(--ink);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI",
+      "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    -webkit-font-smoothing: antialiased;
+    padding: 14px; display: flex; gap: 14px;
+    overflow: hidden;
+  }
+  button, input, select, textarea { font-family: inherit; color: inherit; }
+  ::selection { background: #d8e2ff; }
+
+  .shell { display: flex; gap: 14px; height: 100%; flex: 1; width: 100%; min-width: 0; }
+
+  /* ============ 登录 ============ */
+  body.auth-mode { display: block; padding: 0; overflow: auto; background: var(--bg); }
+  body.auth-mode .shell { display: none; }
+
+  .auth-layer.hide { display: none; }
+  .auth-layer.hide { display: none; }
+  .auth-layer {
+    position: fixed; inset: 0; z-index: 200; overflow: auto;
+    display: flex; align-items: center; justify-content: center; padding: 26px 20px;
+    background:
+      radial-gradient(760px 430px at 50% -8%, #f8f9fc 0%, rgba(248,249,252,0) 62%),
+      var(--bg);
+  }
+  .auth-card {
+    width: min(404px, 100%); background: #fff; border-radius: 25px; flex: none;
+    box-shadow: 0 1px 2px rgba(20,20,25,.04), 0 18px 60px rgba(20,20,25,.10);
+    padding: 24px 26px 21px; margin: auto;
+    animation: pop .24s cubic-bezier(.22,.9,.28,1) both;
+  }
+  .auth-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 21px; }
+  .auth-brand .mark {
+    width: 32px; height: 32px; border-radius: 10px; flex: none;
+    background: linear-gradient(158deg, #4468ef, #5b7cf8);
+    display: grid; place-items: center;
+    box-shadow: 0 1px 1px rgba(0,0,0,.05), 0 4px 10px rgba(40,60,140,.22);
+  }
+  .auth-brand .mark svg { width: 18px; height: 18px; }
+  .auth-brand b { display: block; font-size: 13.4px; font-weight: 650; letter-spacing: -.01em; line-height: 1.25; }
+  .auth-brand span { font-size: 10.4px; color: var(--muted); }
+
+  .auth-h { margin: 0 0 5px; font-size: 19.5px; font-weight: 660; letter-spacing: -.024em; }
+  .auth-sub { margin: 0 0 19px; font-size: 11.7px; color: #8b8b90; line-height: 1.6; }
+  .auth-sub code {
+    font-family: ui-monospace, Menlo, monospace; font-size: 10.6px;
+    background: var(--fill); padding: 1px 4px; border-radius: 4px; color: #55555b;
+  }
+
+  .afield { margin-bottom: 11px; }
+  .afield > label { display: block; font-size: 10.9px; color: #8b8b90; margin-bottom: 5px; }
+  .aipt { position: relative; }
+  .aipt > input {
+    width: 100%; height: 40px; border-radius: 11px; border: 1px solid var(--line);
+    background: #fbfbf9; padding: 0 40px 0 35px; font-size: 12.7px; outline: none;
+    transition: background .15s, border-color .15s, box-shadow .15s;
+  }
+  .aipt > input::placeholder { color: #b0b0b5; }
+  .aipt > input:focus { background: #fff; border-color: #c9d3e8; box-shadow: 0 0 0 3px rgba(63,109,245,.08); }
+  .aipt > input:disabled { color: #8b8b90; background: #f4f4f1; }
+  .aipt > .lead {
+    position: absolute; left: 12px; top: 50%; transform: translateY(-50%);
+    width: 14px; height: 14px; color: #a6a6ab; pointer-events: none;
+  }
+  .aipt > .eye {
+    position: absolute; right: 5px; top: 50%; transform: translateY(-50%);
+    width: 28px; height: 28px; border: 0; background: none; border-radius: 8px;
+    display: grid; place-items: center; cursor: pointer; color: #a0a0a5;
+  }
+  .aipt > .eye:hover { background: var(--fill); color: #4a4a52; }
+  .aipt > .eye svg { width: 14px; height: 14px; }
+
+  .amsg {
+    display: none; margin: 0 0 12px; border-radius: 10px; padding: 9px 11px;
+    font-size: 11.3px; line-height: 1.55; align-items: flex-start; gap: 7px;
+  }
+  .amsg svg { width: 13px; height: 13px; flex: none; margin-top: 1px; }
+  .amsg.err { display: flex; background: #fdeeec; color: #bf453a; }
+  .amsg.info { display: flex; background: #f2f6ff; color: #3358cc; }
+  .amsg.warn { display: flex; background: #fdf6e9; color: #98661b; }
+
+  .abtn {
+    width: 100%; height: 41px; margin-top: 5px; border: 0; border-radius: 12px;
+    background: #1b1b1d; color: #fff; font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: background .14s, transform .09s;
+  }
+  .abtn:hover { background: #303034; }
+  .abtn:active { transform: scale(.988); }
+  .abtn:disabled { background: #c9c9c5; cursor: not-allowed; transform: none; }
+
+  .ameta { margin-top: 15px; padding-top: 13px; border-top: 1px solid var(--line-soft); font-size: 10.5px; color: #9a9a9f; line-height: 1.7; }
+  .ameta b { color: #55555b; font-weight: 600; }
+  .ameta .split-line { margin: 0 5px; color: #d2d2cf; }
+  .ademo {
+    display: inline-flex; align-items: center; gap: 6px; margin-top: 9px;
+    border: 0; border-radius: 7px; padding: 5px 8px; cursor: pointer;
+    font-size: 10.4px; color: #3358cc; background: #eef2fe;
+  }
+  .ademo:hover { background: #e3eafe; }
+  .ademo svg { width: 11px; height: 11px; }
+  .ashake { animation: shake .32s cubic-bezier(.36,.07,.19,.97) both; }
+  @keyframes shake {
+    0%, 100% { transform: translateX(0) }
+    18% { transform: translateX(-6px) }
+    42% { transform: translateX(5px) }
+    66% { transform: translateX(-3px) }
+    86% { transform: translateX(2px) }
+  }
+
+  /* ============ 侧栏 ============ */
+  .sidebar {
+    width: 216px; flex: none; background: var(--card);
+    border-radius: var(--r); box-shadow: var(--sh);
+    display: flex; flex-direction: column; overflow: hidden;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 16px 15px 13px; }
+  .brand .mark {
+    width: 30px; height: 30px; border-radius: 9px; flex: none;
+    background: linear-gradient(158deg, #4468ef, #5b7cf8);
+    display: grid; place-items: center;
+    box-shadow: 0 1px 1px rgba(0,0,0,.05), 0 4px 10px rgba(40,60,140,.22);
+  }
+  .brand .mark svg { width: 17px; height: 17px; }
+  .brand .t { line-height: 1.2; min-width: 0; }
+  .brand .t b { display: block; font-size: 13px; font-weight: 650; letter-spacing: -.01em; }
+  .brand .t span { font-size: 10.4px; color: var(--muted); }
+
+  .nav { flex: 1; overflow: auto; padding: 0 9px 10px; }
+  .nav .grp {
+    font-size: 9.8px; font-weight: 600; color: #a8a8ad; letter-spacing: .07em;
+    padding: 13px 8px 6px;
+  }
+  .nav a {
+    display: flex; align-items: center; gap: 9px;
+    padding: 7px 8px; border-radius: 10px; text-decoration: none;
+    font-size: 12.5px; color: #4e4e55; margin-bottom: 1px;
+    transition: background .13s, color .13s;
+  }
+  .nav a:hover { background: var(--fill); color: #23232a; }
+  .nav a.on { background: #f2f3fb; color: #23232a; font-weight: 580; }
+  .nav a .ic {
+    width: 21px; height: 21px; border-radius: 6px; flex: none;
+    display: grid; place-items: center;
+  }
+  .nav a .ic svg { width: 12px; height: 12px; }
+  .nav a .cnt {
+    margin-left: auto; font-size: 9.8px; font-weight: 600; color: #9a9a9f;
+    background: #f0f0ed; padding: 1px 5px; border-radius: 5px;
+  }
+  .nav a.on .cnt { background: #e2e6f8; color: #3a5bd0; }
+  .nav a .cnt.alert { background: #fdeeec; color: #bf453a; }
+
+  .side-foot {
+    padding: 10px 13px 12px; border-top: 1px solid var(--line-soft);
+    font-size: 10.8px; color: var(--muted); line-height: 1.6;
+  }
+  .side-foot .row { display: flex; align-items: center; gap: 6px; }
+  .side-foot .row + .row { margin-top: 3px; }
+  .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+  .dot.ok { background: #34c759; box-shadow: 0 0 0 2.5px rgba(52,199,89,.15); }
+  .dot.warn { background: #e8a33d; box-shadow: 0 0 0 2.5px rgba(232,163,61,.16); }
+  .mono { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; }
+
+  /* ============ 主区 ============ */
+  .main {
+    flex: 1; min-width: 0; background: var(--card); border-radius: var(--r);
+    box-shadow: var(--sh); display: flex; flex-direction: column; overflow: hidden;
+  }
+  .topbar {
+    height: 56px; flex: none; padding: 0 22px;
+    display: flex; align-items: center; gap: 12px;
+    border-bottom: 1px solid var(--line-soft); position: relative;
+  }
+  .crumb { font-size: 10.6px; color: #a0a0a5; line-height: 1.2; }
+  .crumb b { font-size: 14.5px; color: #1b1b1d; font-weight: 640; letter-spacing: -.012em; display: block; margin-top: 1px; }
+  .grow { flex: 1; }
+  .env-tag {
+    font-size: 10.4px; font-weight: 600; color: #24824f; background: #edf8f1;
+    padding: 3px 7px; border-radius: 6px;
+  }
+  .scroll { flex: 1; overflow: auto; }
+  .pad { padding: 18px 22px 26px; }
+
+  /* ---- 顶栏当前用户 ---- */
+  .who {
+    display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 8px 0 5px;
+    border: 1px solid transparent; border-radius: 9px; background: none; cursor: pointer;
+    transition: background .14s, border-color .14s;
+  }
+  .who:hover { background: var(--fill); border-color: var(--line); }
+  .who .av {
+    width: 24px; height: 24px; border-radius: 7px; flex: none; display: grid; place-items: center;
+    color: #fff; font-size: 10.6px; font-weight: 620; letter-spacing: -.01em;
+  }
+  .who .nm { font-size: 11.6px; color: #3d3d42; line-height: 1.2; text-align: left; }
+  .who .nm small { display: block; font-size: 9.8px; color: #a0a0a5; margin-top: 1px; }
+  .who > svg { width: 12px; height: 12px; color: #a6a6ab; }
+
+  .umenu {
+    position: absolute; top: 50px; right: 0; width: 236px; z-index: 60;
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--sh-pop); padding: 7px; animation: pop .16s ease both;
+  }
+  .umenu .hd { padding: 8px 9px 10px; border-bottom: 1px solid var(--line-soft); margin-bottom: 5px; }
+  .umenu .hd .r1 { display: flex; align-items: center; gap: 7px; }
+  .umenu .hd b { font-size: 12.2px; font-weight: 620; }
+  .umenu .hd .id { display: block; margin-top: 5px; font-size: 10.4px; color: #9a9a9f; font-family: ui-monospace, Menlo, monospace; }
+  .umenu button {
+    display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none;
+    padding: 7px 9px; border-radius: 8px; font-size: 11.8px; color: #3d3d42;
+    cursor: pointer; text-align: left;
+  }
+  .umenu button:hover { background: var(--fill); }
+  .umenu button svg { width: 13px; height: 13px; color: #8b8b90; flex: none; }
+  .umenu button.danger { color: #bf453a; }
+  .umenu button.danger svg { color: #bf453a; }
+  .umenu .sep { height: 1px; background: var(--line-soft); margin: 5px 2px; }
+
+  /* ---- 顶栏「更多」：窄屏承载底部标签栏放不下的二级入口 ---- */
+  .more-btn {
+    display: none; place-items: center; width: 32px; height: 32px; flex: none;
+    border: 1px solid transparent; border-radius: 9px; background: none;
+    cursor: pointer; color: #6d6d73; position: relative;
+    transition: background .14s, border-color .14s, color .14s;
+  }
+  .more-btn:hover { background: var(--fill); border-color: var(--line); }
+  .more-btn svg { width: 16px; height: 16px; }
+  /* 当前页面在「更多」里时，按钮给个持续可见的选中态 */
+  .more-btn.on { background: #f2f3fb; border-color: #e2e6f8; color: #3a5bd0; }
+
+  .nav-menu {
+    position: absolute; top: 50px; right: 8px; width: 214px; z-index: 75;
+    background: #fff; border: 1px solid var(--line); border-radius: 14px;
+    box-shadow: var(--sh-pop); padding: 7px; animation: pop .16s ease both;
+  }
+  .nav-menu .lb {
+    font-size: 9.6px; font-weight: 600; color: #a8a8ad; letter-spacing: .07em;
+    padding: 4px 8px 5px;
+  }
+  .nav-menu button {
+    display: flex; align-items: center; gap: 9px; width: 100%;
+    border: 0; background: none; padding: 8px; border-radius: 9px;
+    font-size: 12.4px; color: #3d3d42; cursor: pointer; text-align: left;
+  }
+  .nav-menu button:hover { background: var(--fill); }
+  .nav-menu button.on { background: #f2f3fb; color: #23232a; font-weight: 580; }
+  .nav-menu .ic {
+    width: 21px; height: 21px; border-radius: 6px; flex: none;
+    display: grid; place-items: center;
+  }
+  .nav-menu .ic svg { width: 12px; height: 12px; }
+  .nav-menu .cnt {
+    margin-left: auto; font-size: 9.8px; font-weight: 600; color: #9a9a9f;
+    background: #f0f0ed; padding: 1px 5px; border-radius: 5px;
+  }
+  .nav-menu .cnt.alert { background: #fdeeec; color: #bf453a; }
+
+  /* 真正不可用的控件（如已吊销客户端的启停）——与权限无关，仅表示当前状态下无意义 */
+  .btn:disabled {
+    opacity: 1; cursor: not-allowed;
+    background: #f4f4f0; border-color: #e6e6df; color: #a0a0a5;
+  }
+  .btn:disabled:hover { background: #f4f4f0; border-color: #e6e6df; }
+  .btn:disabled:active { transform: none; }
+
+  /* ============ 通用 ============ */
+  .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 11px; }
+  .stat { border: 1px solid var(--line); border-radius: 15px; padding: 12px 14px 13px; background: #fdfdfc; }
+  .stat .k { font-size: 10.8px; color: var(--muted); }
+  .stat .v { margin-top: 5px; font-size: 20px; font-weight: 650; letter-spacing: -.022em; }
+  .stat .v small { font-size: 10.8px; font-weight: 500; color: var(--muted); margin-left: 3px; letter-spacing: 0; }
+  .stat .d { margin-top: 2px; font-size: 10.4px; color: #9a9a9f; }
+  .stat .d.up { color: var(--green); }
+  .stat .d.warn { color: var(--orange); }
+
+  .toolbar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+  .search {
+    display: flex; align-items: center; gap: 7px;
+    background: var(--fill); border-radius: 10px; padding: 0 10px; height: 32px;
+    border: 1px solid transparent; transition: .15s;
+  }
+  .search:focus-within { background: #fff; border-color: #d9dfeb; box-shadow: 0 0 0 3px rgba(63,109,245,.08); }
+  .search svg { width: 13px; height: 13px; color: #9a9a9f; flex: none; }
+  .search input { border: 0; background: none; outline: none; font-size: 12.4px; width: 176px; }
+  .search input::placeholder { color: #a6a6ab; }
+
+  .seg { display: flex; background: var(--fill); border-radius: 10px; padding: 3px; gap: 1px; height: 32px; }
+  .seg button {
+    border: 0; background: none; padding: 0 10px; border-radius: 8px;
+    font-size: 11.8px; color: #74747a; cursor: pointer; height: 26px;
+  }
+  .seg button.on { background: #fff; color: #1b1b1d; font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.07); }
+
+  .btn {
+    height: 32px; padding: 0 12px; border-radius: 10px; font-size: 12.4px;
+    border: 1px solid var(--line); background: #fff; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 5px; white-space: nowrap;
+    transition: background .14s, border-color .14s, transform .09s;
+  }
+  .btn:hover { background: #fafaf8; border-color: #dededa; }
+  .btn:active { transform: scale(.985); }
+  .btn svg { width: 13px; height: 13px; }
+  .btn-primary { background: #1b1b1d; border-color: #1b1b1d; color: #fff; font-weight: 560; }
+  .btn-primary:hover { background: #303034; border-color: #303034; }
+  .btn-blue { background: var(--blue); border-color: var(--blue); color: #fff; font-weight: 560; }
+  .btn-blue:hover { background: #3560e6; border-color: #3560e6; }
+  .btn-ghost { border-color: transparent; background: transparent; color: #55555b; }
+  .btn-ghost:hover { background: var(--fill); border-color: transparent; }
+  .btn-sm { height: 26px; padding: 0 9px; border-radius: 8px; font-size: 11.4px; }
+  .btn-danger { color: #bf453a; border-color: #f0d8d4; }
+  .btn-danger:hover { background: #fdf3f1; }
+
+  table { width: 100%; border-collapse: collapse; }
+  thead th {
+    text-align: left; font-size: 10.8px; font-weight: 600; color: #9a9a9f;
+    padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap;
+  }
+  tbody td {
+    padding: 11px 10px; font-size: 12.3px; border-bottom: 1px solid var(--line-soft);
+    vertical-align: middle; color: #33333a;
+  }
+  tbody tr:last-child td { border-bottom: 0; }
+  tbody tr { transition: background .12s; }
+  tbody tr.clickable { cursor: pointer; }
+  tbody tr.clickable:hover { background: #fafaf7; }
+  tbody tr.sel { background: #f3f6fd !important; }
+  .nowrap { white-space: nowrap; }
+  .muted { color: var(--muted); }
+  .mono-s { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11.2px; }
+
+  .fp {
+    font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 10.8px;
+    background: #f4f4f1; color: #4b4b52; padding: 2.5px 6px; border-radius: 6px;
+    display: inline-block; cursor: pointer; letter-spacing: -.01em; transition: .13s;
+  }
+  .fp:hover { background: #eef2fe; color: #3358cc; }
+
+  .badge {
+    display: inline-flex; align-items: center; gap: 4px;
+    padding: 2.5px 7px 2.5px 6px; border-radius: 7px; font-size: 10.8px; font-weight: 560; white-space: nowrap;
+  }
+  .badge::before { content: ""; width: 4.5px; height: 4.5px; border-radius: 50%; background: currentColor; }
+  .b-green { background: #edf8f1; color: #24824f; }
+  .b-gray { background: #f2f2ef; color: #7d7d83; }
+  .b-red { background: #fdeeec; color: #bf453a; }
+  .b-orange { background: #fdf4e8; color: #b77320; }
+  .b-blue { background: #eef2fe; color: #3358cc; }
+  .b-purple { background: #f1eefe; color: #5b45e8; }
+
+  .chip {
+    display: inline-block; padding: 2px 6px; border-radius: 5px; font-size: 10.2px;
+    background: var(--fill); color: #6d6d73; margin-right: 3px; margin-bottom: 1px;
+    font-family: ui-monospace, Menlo, Consolas, monospace;
+    /* 窄列里「生产」会被逐字竖排，必须禁止换行 */
+    white-space: nowrap;
+  }
+  .chip.env { background: #eef2fe; color: #3358cc; font-family: inherit; }
+  .chip.env.dev { background: #f2f2ef; color: #6d6d73; }
+  .chip.env.stg { background: #fdf4e8; color: #b77320; }
+
+  /* 概览：速率图 + 监听端点 */
+  .ov-grid { display: grid; grid-template-columns: minmax(0,1fr) 318px; gap: 12px; margin-bottom: 12px; }
+  .card-sec > h5 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .card-sec > h5 .r { flex: none; }
+
+  .empty { padding: 40px 0; text-align: center; color: #a0a0a5; font-size: 12px; }
+  .hint { font-size: 11.2px; color: #9a9a9f; line-height: 1.65; }
+
+  .card-sec { border: 1px solid var(--line); border-radius: 15px; padding: 14px 16px 15px; background: #fdfdfc; }
+  .card-sec > h5 {
+    margin: 0 0 11px; font-size: 12.2px; font-weight: 620; color: #3d3d42;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .card-sec > h5 .r { margin-left: auto; font-size: 10.6px; font-weight: 500; color: #9a9a9f; }
+
+  .switch {
+    width: 36px; height: 21px; border-radius: 21px; border: 0; padding: 0;
+    background: #e2e2de; cursor: pointer; position: relative; flex: none; transition: background .18s;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 17px; height: 17px;
+    border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.16);
+    transition: transform .18s cubic-bezier(.3,.9,.3,1);
+  }
+  .switch[aria-checked="true"] { background: #34c759; }
+  .switch[aria-checked="true"]::after { transform: translateX(15px); }
+
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field > label { font-size: 10.9px; color: #8b8b90; }
+  .ipt {
+    height: 32px; border-radius: 9px; border: 1px solid var(--line); background: #fff;
+    padding: 0 9px; font-size: 12.2px; outline: none; width: 100%;
+  }
+  .ipt:focus { border-color: #c9d3e8; box-shadow: 0 0 0 3px rgba(63,109,245,.07); }
+  textarea.ipt { height: auto; padding: 9px; line-height: 1.6; resize: vertical; }
+  .form-row { display: flex; gap: 11px; flex-wrap: wrap; margin-bottom: 13px; }
+
+  /* ============ 日志主从 ============ */
+  .split { display: grid; grid-template-columns: minmax(0,1fr) 392px; height: 100%; overflow: hidden; }
+  .split .left { display: flex; flex-direction: column; overflow: hidden; border-right: 1px solid var(--line-soft); }
+  .split .left .toolbar { padding: 13px 16px 10px; margin: 0; border-bottom: 1px solid var(--line-soft); }
+  .split .left .tbl-scroll { flex: 1; overflow: auto; }
+  .split .right { display: flex; flex-direction: column; overflow: hidden; background: #fcfcfa; }
+
+  .detail-empty {
+    flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 9px; color: #a8a8ad; font-size: 11.8px; padding: 30px; text-align: center; line-height: 1.6;
+  }
+  .detail-empty svg { width: 28px; height: 28px; color: #cdcdc9; }
+
+  .drawer-head { padding: 14px 17px 12px; border-bottom: 1px solid var(--line-soft); background: #fff; }
+  .drawer-body { flex: 1; overflow: auto; padding: 14px 17px 18px; }
+  .drawer-foot {
+    flex: none; display: flex; align-items: center; gap: 8px;
+    padding: 11px 17px calc(12px + env(safe-area-inset-bottom));
+    border-top: 1px solid var(--line-soft); background: #fff;
+  }
+
+  .dl { display: grid; grid-template-columns: 82px 1fr; gap: 0; }
+  .dl > div { padding: 7px 0; border-bottom: 1px solid var(--line-soft); font-size: 11.8px; }
+  .dl > div:nth-child(odd) { color: #8b8b90; font-size: 11.2px; }
+  .dl > div:nth-child(even) { color: #2c2c33; word-break: break-word; }
+
+  .cb {
+    margin-top: 5px; background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    padding: 9px 11px; font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 10.8px; line-height: 1.68; color: #44444c;
+    white-space: pre-wrap; overflow-wrap: anywhere;
+  }
+  .sec-t { font-size: 11.4px; font-weight: 620; color: #3d3d42; margin: 14px 0 0; }
+
+  .note {
+    margin-top: 11px; padding: 9px 11px; border-radius: 10px; font-size: 11.2px;
+    line-height: 1.62; display: flex; gap: 7px;
+  }
+  .note svg { width: 13px; height: 13px; flex: none; margin-top: 1.5px; }
+  .note.warn { background: #fdf6e9; color: #9a6a1e; }
+  .note.info { background: #f2f6ff; color: #3358cc; }
+  .note code { font-family: ui-monospace, Menlo, monospace; font-size: 10.4px; background: rgba(0,0,0,.05); padding: 0 3px; border-radius: 3px; }
+
+  /* ============ 抽屉 / 弹层 ============ */
+  .drawer-wrap {
+    position: fixed; inset: 0; z-index: 70; display: flex; justify-content: flex-end;
+    background: rgba(28,28,32,.14); backdrop-filter: blur(2px);
+    animation: fade .16s ease both;
+  }
+  @keyframes fade { from { opacity: 0 } to { opacity: 1 } }
+  .drawer {
+    width: min(470px, 94vw); background: #fff; height: 100%;
+    border-radius: var(--r) 0 0 var(--r); box-shadow: var(--sh-pop);
+    display: flex; flex-direction: column; overflow: hidden;
+    animation: slideIn .24s cubic-bezier(.22,.9,.28,1) both;
+  }
+  @keyframes slideIn { from { transform: translateX(20px); opacity: .55 } to { transform: none; opacity: 1 } }
+
+  .modal-wrap {
+    position: fixed; inset: 0; z-index: 80; display: flex; align-items: center; justify-content: center;
+    background: rgba(233,233,230,.62); backdrop-filter: blur(8px); padding: 24px;
+    animation: fade .16s ease both;
+  }
+  .modal {
+    width: min(596px, 94vw); max-height: 90vh; background: #fff; border-radius: 22px;
+    box-shadow: var(--sh-pop); overflow: auto; padding: 22px 24px 20px;
+    animation: pop .22s cubic-bezier(.22,.9,.28,1) both;
+  }
+  @keyframes pop { from { opacity: 0; transform: translateY(8px) scale(.987) } to { opacity: 1; transform: none } }
+  .modal h3 { margin: 0 0 3px; font-size: 15.2px; font-weight: 650; letter-spacing: -.01em; }
+  .modal .sub { font-size: 11.8px; color: var(--muted); line-height: 1.55; margin-bottom: 16px; }
+  .modal .foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 19px; }
+
+  .keybox {
+    border: 1px solid var(--line); border-radius: 12px; padding: 11px 12px;
+    background: #fbfbf9; font-family: ui-monospace, Menlo, Consolas, monospace;
+    font-size: 11.6px; color: #2b2b31; word-break: break-all; line-height: 1.6;
+    display: flex; gap: 10px; align-items: flex-start;
+  }
+  .keybox .val { flex: 1; }
+
+  .pick {
+    display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+    border: 1px solid var(--line); border-radius: 10px; margin-bottom: 6px;
+    cursor: pointer; transition: .13s;
+  }
+  .pick:hover { background: #fafaf8; }
+  .pick[data-on="1"] { border-color: #c9d3e8; background: #f6f8ff; }
+  .pick .tick {
+    width: 15px; height: 15px; border-radius: 4px; border: 1.5px solid #d6d6d2;
+    display: grid; place-items: center; flex: none; background: #fff;
+  }
+  .pick[data-on="1"] .tick { background: var(--blue); border-color: var(--blue); }
+  .pick .tick svg { width: 9px; height: 9px; color: #fff; opacity: 0; }
+  .pick[data-on="1"] .tick svg { opacity: 1; }
+  .pick .t { flex: 1; min-width: 0; }
+  .pick .t .nm { font-size: 11.6px; color: #2e2e35; }
+  .pick .t .fs {
+    font-family: ui-monospace, Menlo, monospace; font-size: 10px; color: #9a9a9f;
+    margin-top: 1px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+
+  /* 通道卡 */
+  .ch-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 11px; }
+  .ch { border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px 13px; display: flex; gap: 11px; background: #fdfdfc; }
+  .ch .ic { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex: none; color: #fff; }
+  .ch .ic svg { width: 15px; height: 15px; }
+  .ch .info { flex: 1; min-width: 0; }
+  .ch .info .nm { font-size: 12.2px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .ch .info .dt { margin-top: 3px; font-size: 10.8px; color: #8b8b90; line-height: 1.5; word-break: break-all; }
+  .ch .info .dt code { font-family: ui-monospace, Menlo, monospace; background: #f4f4f1; padding: 0 4px; border-radius: 4px; font-size: 10.2px; }
+  /* 整卡可点，进入该通道的参数详情 */
+  .ch[data-cfg] { cursor: pointer; transition: background .13s, border-color .13s, box-shadow .13s; }
+  .ch[data-cfg]:hover { background: #fff; border-color: #dcdce8; box-shadow: 0 1px 2px rgba(20,20,25,.03), 0 6px 18px rgba(20,20,25,.04); }
+  .ch[data-cfg]:focus-visible { outline: 2px solid #c9d3e8; outline-offset: 1px; }
+  .ch-acts { display: flex; flex-direction: column; align-items: flex-end; gap: 7px; flex: none; }
+  .ch-set {
+    display: inline-flex; align-items: center; gap: 1px; font-size: 10.4px; color: #a0a0a5;
+    white-space: nowrap; transition: color .13s;
+  }
+  .ch-set svg { width: 10px; height: 10px; }
+  .ch[data-cfg]:hover .ch-set { color: #3f6df5; }
+
+  /* 通道参数表：键左值右，值允许换行 */
+  .cfg-list { display: grid; grid-template-columns: 76px 1fr; gap: 0; }
+  .cfg-list > div { padding: 8px 0; border-bottom: 1px solid var(--line-soft); font-size: 11.8px; }
+  .cfg-list > div:nth-child(odd) { color: #8b8b90; font-size: 11.2px; }
+  .cfg-list > div:nth-child(even) { color: #2c2c33; word-break: break-all; }
+
+  /* 通道参数表单：两列，宽字段跨列；行高一致，提示文字不会把下一行顶歪 */
+  .cfg-form { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 12px; align-items: start; }
+  .cfg-form .field { align-self: start; }
+  .pw-wrap { position: relative; }
+  .pw-wrap .ipt { padding-right: 34px; }
+  .pw-eye {
+    position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+    width: 26px; height: 26px; display: grid; place-items: center;
+    border: 0; background: none; border-radius: 7px; cursor: pointer; color: #a0a0a5;
+  }
+  .pw-eye:hover { background: var(--fill); color: #6d6d73; }
+  .pw-eye svg { width: 13px; height: 13px; }
+  /* 窄屏表单退成单列，两列会把 select 的选项文字压到看不全 */
+  @media (max-width: 520px) {
+    .cfg-form { grid-template-columns: 1fr; }
+  }
+
+  .rule { display: grid; grid-template-columns: 34px 1fr 128px 46px; gap: 12px; align-items: center; padding: 12px 2px; border-bottom: 1px solid var(--line-soft); }
+  .rule:last-child { border-bottom: 0; }
+  .rule .no { font-size: 10.4px; color: #b0b0b5; font-family: ui-monospace, Menlo, monospace; }
+  .rule .txt { font-size: 12.2px; color: #2e2e35; line-height: 1.5; }
+  .rule .txt .cond { font-weight: 570; }
+  .rule .txt .to { font-size: 10.8px; color: #8b8b90; margin-top: 2px; }
+  .lv { font-size: 10.8px; font-weight: 620; display: inline-flex; align-items: center; gap: 4px; }
+  .lv::before { content: ""; width: 5px; height: 5px; border-radius: 1.5px; background: currentColor; }
+  .lv.p1 { color: #c0392b; } .lv.p2 { color: #c2761d; } .lv.p3 { color: #6d6d73; }
+
+  .tabs { display: flex; gap: 2px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .tabs button {
+    border: 0; background: none; padding: 0 2px; height: 34px; margin-right: 16px;
+    font-size: 12.3px; color: #8b8b90; cursor: pointer; position: relative;
+  }
+  .tabs button.on { color: #1b1b1d; font-weight: 600; }
+  .tabs button.on::after {
+    content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px;
+    background: #1b1b1d; border-radius: 2px 2px 0 0;
+  }
+  .tabs button .n { font-size: 9.8px; color: #9a9a9f; margin-left: 4px; }
+
+  .toast-host { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); z-index: 120; display: flex; flex-direction: column; gap: 7px; align-items: center; }
+  .toast {
+    background: #1b1b1d; color: #fff; font-size: 11.8px; padding: 9px 15px; border-radius: 11px;
+    box-shadow: 0 10px 28px rgba(0,0,0,.24); animation: toastIn .2s cubic-bezier(.22,.9,.28,1) both;
+    display: flex; align-items: center; gap: 7px;
+  }
+  .toast svg { width: 13px; height: 13px; }
+  @keyframes toastIn { from { opacity: 0; transform: translateY(7px) } to { opacity: 1; transform: none } }
+
+  @media (max-width: 1180px) {
+    .split { grid-template-columns: minmax(0,1fr) 344px; }
+    .stats { grid-template-columns: repeat(2, 1fr); }
+    .ov-grid { grid-template-columns: 1fr; }
+  }
+
+  /* ============ 移动端 / 窄屏 ============ */
+  /* 表格统一放在可横向滚动的容器里，避免撑破页面 */
+  .tbl-scroll { width: 100%; }
+  .tbl-scroll > table, .tbl-scroll > div > table { min-width: 620px; }
+
+  @media (max-width: 900px) {
+    /* 外壳：单列，底部预留固定导航条的高度 */
+    body { display: block; overflow: auto; padding: 0; background: var(--bg); }
+    .shell { flex-direction: column; height: auto; gap: 0; padding: 0 0 calc(60px + env(safe-area-inset-bottom)); }
+
+    /* 侧栏收缩为顶部标识条 */
+    .sidebar {
+      width: auto; border-radius: 0; box-shadow: none;
+      border-bottom: 1px solid var(--line-soft);
+      position: sticky; top: 0; z-index: 40; background: var(--card);
+    }
+    .brand { padding: 11px 15px 9px; }
+    .side-foot {
+      display: flex; gap: 14px; padding: 0 15px 9px;
+      font-size: 10.4px; flex-wrap: wrap;
+    }
+    .side-foot .row { margin: 0; }
+
+    /* 导航改为底部固定标签栏：只放 4 个主入口，其余收进顶栏「更多」 */
+    .nav {
+      position: fixed; left: 0; right: 0; bottom: 0; z-index: 60;
+      display: flex; align-items: stretch; gap: 0;
+      padding: 6px 4px calc(6px + env(safe-area-inset-bottom));
+      background: rgba(255,255,255,.94); backdrop-filter: blur(14px) saturate(1.6);
+      border-top: 1px solid var(--line);
+      box-shadow: 0 -1px 12px rgba(20,20,25,.05);
+      overflow: visible;
+    }
+    .nav .grp { display: none; }
+    /* 平板宽度下别把 4 个 tab 拉得太散，收成居中的一簇 */
+    .nav { justify-content: center; }
+    .nav a {
+      flex: 0 1 132px; min-width: 0; flex-direction: column; gap: 2px;
+      padding: 5px 2px 4px; border-radius: 10px;
+      align-items: center; justify-content: center;
+    }
+    .nav a.on { padding-left: 2px; }
+    /* 非 tab 项在窄屏完全退出底部栏 */
+    .nav a[data-tab="0"] { display: none; }
+    .nav a .ic { width: 26px; height: 26px; border-radius: 8px; }
+    .nav a .ic svg { width: 14px; height: 14px; }
+    .nav a span:not(.ic):not(.cnt) {
+      display: block; font-size: 9.6px; font-weight: 560;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%;
+    }
+    .nav a .cnt {
+      position: absolute; top: 2px; left: calc(50% + 9px); right: auto;
+      margin: 0; padding: 0 3px; min-width: 13px; height: 13px;
+      font-size: 8.6px; line-height: 13px; border-radius: 7px;
+    }
+    .nav a { position: relative; }
+
+    /* 「更多」入口 */
+    .more-btn { display: grid; }
+
+    /* 主区铺满视口，内容少时也不留灰底 */
+    .main {
+      border-radius: 0; box-shadow: none; overflow: visible;
+      flex: 1 1 auto; min-height: calc(100vh - 60px - env(safe-area-inset-bottom));
+      background: var(--card);
+    }
+    .topbar { height: 50px; padding: 0 14px; position: sticky; top: 0; z-index: 30; background: rgba(255,255,255,.94); backdrop-filter: blur(12px); gap: 8px; }
+    /* 环境标签在窄屏收起用户名后仍有位置，挪到标题右侧，不留空洞 */
+    .env-tag { font-size: 9.6px; padding: 2px 6px; flex: none; }
+    .pad { padding: 13px 14px 20px; }
+    .scroll { overflow: visible; }
+
+    /* 统计卡：窄屏两列已够看，单列会把表格推到首屏之外 */
+    .stats { grid-template-columns: repeat(2, 1fr); gap: 8px; margin-bottom: 10px !important; }
+    .stat { padding: 9px 11px 10px; border-radius: 13px; }
+    .stat .k { font-size: 10px; }
+    .stat .v { font-size: 17.5px; margin-top: 3px; }
+    .stat .d { font-size: 9.6px; margin-top: 2px; }
+
+    /* 概览 */
+    .ov-grid { grid-template-columns: 1fr; }
+    .ch-grid { grid-template-columns: 1fr; }
+    .card-sec > h5 { white-space: normal; gap: 2px; }
+    .card-sec > h5 .r { display: block; margin-left: 0; font-size: 9.8px; }
+
+    /* 日志：隐藏右栏，改为点击后弹出的抽屉 */
+    .split { grid-template-columns: 1fr; height: auto; overflow: visible; }
+    .split .left { border-right: 0; overflow: visible; }
+    .split .left .tbl-scroll { overflow-x: auto; overflow-y: visible; }
+    .split .right { display: none; }
+    #lTable { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+    #kTable, #cTable, #aTable { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+
+    /* 工具栏：搜索框整行，筛选与按钮同行 */
+    .toolbar { gap: 7px; }
+    .search { flex: 1 1 100%; }
+    .search input { width: 100%; font-size: 16px; }
+    .seg { height: 34px; }
+    .seg button { font-size: 11.6px; }
+
+    /* 触摸目标放大到 44px */
+    .btn { height: 38px; font-size: 13px; padding: 0 14px; }
+    .btn-sm { height: 32px; font-size: 12.2px; padding: 0 11px; }
+    .switch { width: 42px; height: 25px; }
+    .switch::after { width: 21px; height: 21px; }
+    .switch[aria-checked="true"]::after { transform: translateX(17px); }
+    .tabs button { padding: 9px 2px; }
+
+    /* 抽屉与弹层：接近全屏 */
+    .drawer { width: 100%; border-radius: 0; }
+    .modal-wrap { padding: 0; align-items: flex-end; }
+    .modal {
+      width: 100%; max-height: 92vh; border-radius: 20px 20px 0 0;
+      padding: 18px 16px calc(16px + env(safe-area-inset-bottom));
+    }
+    .modal .foot { flex-wrap: wrap; }
+    .modal .foot .btn { flex: 1 1 auto; justify-content: center; }
+
+    /* 用户名收起，只留头像 */
+    .who .nm { display: none; }
+    .umenu { right: 10px; min-width: 186px; }
+
+    /* 代码块与提示 */
+    .cb { font-size: 10.2px; padding: 10px 11px; }
+    .note { font-size: 11px; }
+    .detail-empty { display: none; }
+
+    /* 登录卡片 */
+    .auth-layer { padding: 18px 14px; align-items: flex-start; }
+    .auth-card { padding: 20px 18px 18px; }
+
+    /* toast 抬到底部导航之上 */
+    .toast-host { bottom: calc(68px + env(safe-area-inset-bottom)); }
+  }
+
+  @media (max-width: 480px) {
+    .nav a span:not(.ic):not(.cnt) { font-size: 9px; }
+    .pad { padding: 11px 11px 18px; }
+  }
+
+  /* 横屏手机：高度紧张，导航与顶部标识都要更矮，把竖向空间还给内容 */
+  @media (max-width: 900px) and (max-height: 500px) {
+    .shell { padding-bottom: calc(50px + env(safe-area-inset-bottom)); }
+    .nav { padding: 3px 4px calc(3px + env(safe-area-inset-bottom)); }
+    .nav a { flex-direction: row; gap: 4px; padding: 3px 2px; }
+    .nav a .ic { width: 20px; height: 20px; border-radius: 6px; }
+    .nav a .ic svg { width: 11px; height: 11px; }
+    .nav a span:not(.ic):not(.cnt) { font-size: 9.4px; }
+    .nav a .cnt { position: static; margin-left: 1px; }
+    .brand { padding: 7px 14px 5px; }
+    .side-foot { display: none; }
+    .topbar { height: 42px; }
+    .main { min-height: calc(100vh - 50px - env(safe-area-inset-bottom)); }
+    .pad { padding: 10px 12px 14px; }
+    .nav-menu { top: 42px; }
+  }
+</style>
+</head>
+<body class="auth-mode">
+
+<div class="shell">
+<aside class="sidebar">
+  <div class="brand">
+    <div class="mark">
+      <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="8.2" cy="12" r="3.4"/><path d="M11.6 12H20M17.2 12v3M19.8 12v2.2"/>
+      </svg>
+    </div>
+    <div class="t"><b>ssh-agent</b><span>服务端管理台 0.9.4</span></div>
+  </div>
+  <nav class="nav" id="nav"></nav>
+  <div class="side-foot">
+    <div class="row"><span class="dot ok"></span>agent 运行中 · pid 1184</div>
+    <div class="row"><span class="dot ok"></span>2 个监听端点正常</div>
+  </div>
+</aside>
+
+<main class="main">
+  <header class="topbar">
+    <div class="crumb" id="crumb"></div>
+    <div class="grow"></div>
+    <span class="env-tag">生产 · cn-sh-2</span>
+    <button class="more-btn" id="moreBtn" aria-haspopup="menu" aria-expanded="false" aria-label="更多页面">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><circle cx="12" cy="5.4" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="18.6" r="1.4"/></svg>
+    </button>
+    <button class="who" id="who" aria-haspopup="menu" aria-expanded="false">
+      <span class="av" id="whoAv"></span>
+      <span class="nm" id="whoNm"></span>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 10l5 5 5-5"/></svg>
+    </button>
+  </header>
+  <div class="scroll" id="view"></div>
+</main>
+</div>
+
+<div class="auth-layer" id="authLayer"></div>
+
+<div class="toast-host" id="toastHost"></div>
+
+<script>
+/* ================================================================
+   图标
+================================================================ */
+const IC = {
+  gauge: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4.2 17.2a8.5 8.5 0 1 1 15.6 0"/><path d="M12 12.8l3.4-3.4"/></svg>',
+  key: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.2" cy="12" r="3.4"/><path d="M11.6 12H20M17.2 12v3M19.8 12v2.2"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4l7 2.9v6c0 4.1-3 7.2-7 9.3-4-2.1-7-5.2-7-9.3v-6z"/><path d="M9.2 12.1l2 2 3.6-3.7"/></svg>',
+  term: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3.2" y="4.6" width="17.6" height="14.8" rx="2.4"/><path d="M7.2 9.6l2.6 2.4-2.6 2.4M12.6 14.6h4"/></svg>',
+  log: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h8.5L19 8.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5.5A1.5 1.5 0 0 1 6.5 4z"/><path d="M14 4v5h5"/><path d="M8.6 13h6M8.6 16.2h4"/></svg>',
+  bell: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M8 10.4a4 4 0 0 1 8 0c0 4 1.6 5.2 1.6 5.2H6.4S8 14.4 8 10.4z"/><path d="M10.4 18.4a1.9 1.9 0 0 0 3.2 0"/></svg>',
+  audit: '<svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="4.6" width="14" height="15.8" rx="2.2"/><path d="M8.8 10.2h6.4M8.8 13.6h6.4M8.8 17h3.6"/></svg>'
+};
+
+/* tab: true 的项会进入移动端底部标签栏（最多 4 个）；
+   其余项在窄屏收进顶栏「更多」菜单，桌面端仍是完整侧栏 */
+const NAV = [
+  { grp: '运行状态', items: [
+    { id: 'overview', label: '概览', icon: 'gauge', c1: '#4468ef', c2: '#5b7cf8', tab: true }
+  ]},
+  { grp: '密钥与授权', items: [
+    { id: 'keys', label: '托管密钥', icon: 'key', c1: '#3f66e8', c2: '#5b7ff5', cnt: '7', tab: true },
+    { id: 'clients', label: '客户端授权', icon: 'shield', c1: '#2f5fe0', c2: '#4b82f7', cnt: '6', tab: true }
+  ]},
+  { grp: '观测与告警', items: [
+    { id: 'logs', label: '签名日志', icon: 'log', c1: '#5a3be8', c2: '#7b5cff', cnt: '41', alert: true, tab: true },
+    { id: 'alarms', label: '报警端', icon: 'bell', c1: '#c2741f', c2: '#e0973d', short: '报警端设置' },
+    { id: 'audit', label: '审计日志', icon: 'audit', c1: '#3f5b9e', c2: '#5877bd' }
+  ]}
+];
+
+const NAV_ITEMS = NAV.flatMap(g => g.items);
+const TAB_IDS = NAV_ITEMS.filter(i => i.tab).map(i => i.id);
+const MORE_IDS = NAV_ITEMS.filter(i => !i.tab).map(i => i.id);
+
+const TITLES = {
+  overview: ['运行状态', '概览'],
+  keys: ['密钥与授权', '托管密钥'],
+  clients: ['密钥与授权', '客户端授权'],
+  logs: ['观测与告警', '签名日志'],
+  alarms: ['观测与告警', '报警端设置'],
+  audit: ['观测与告警', '审计日志']
+};
+
+/* ================================================================
+   数据
+================================================================ */
+const DB = {
+  keys: [
+    { fp: 'SHA256:9xQ2vL7mR4pKd0aZ8nJ3hTcY6bW1sEuF5gH0iLkPq3M', type: 'ssh-ed25519', comment: 'deploy@ci-runner-01', signs: 18420, loaded: '11-19 09:12', status: 'active', locked: false, pub: 'AAAAC3NzaC1lZDI1NTE5AAAAILk+3rQ2vL7mR4pKd0aZ8nJ3hTcY6bW1sEuF5gH0iLkPq3M' },
+    { fp: 'SHA256:Kp7Rt2Yw9Bn4Vc6Xd1Zf3Gh5Jm8Lq0Sz2Xu4Cy6Ea8W', type: 'ssh-ed25519', comment: 'ops@jump-01', signs: 2214, loaded: '11-21 14:03', status: 'active', locked: false, pub: 'AAAAC3NzaC1lZDI1NTE5AAAAIKp7Rt2Yw9Bn4Vc6Xd1Zf3Gh5Jm8Lq0Sz2Xu4Cy6Ea8W' },
+    { fp: 'SHA256:3Tn8Wq1Er5Yu7Io9Pa2Sd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1', type: 'ssh-rsa', comment: 'legacy@bastion-02', signs: 402, loaded: '09-02 11:40', status: 'active', locked: true, pub: 'AAAAB3NzaC1yc2EAAAADAQABAAABAQC3Tn8Wq1Er5Yu7Io9Pa2Sd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1' },
+    { fp: 'SHA256:Rd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1Wq8Er5Yu7Io9Pa2Sd4T', type: 'ecdsa-sha2-nistp256', comment: 'sign@release-bot', signs: 8631, loaded: '10-30 08:22', status: 'active', locked: false, pub: 'AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1Wq8Er5Yu7Io9' },
+    { fp: 'SHA256:Zx5Cv7Bn9Mq1Wq8Er5Yu7Io9Pa2Sd4Fg6Hj0Kl3Zx5C', type: 'ssh-ed25519', comment: 'backup@vault-sync', signs: 1290, loaded: '11-28 02:10', status: 'active', locked: false, pub: 'AAAAC3NzaC1lZDI1NTE5AAAAIZx5Cv7Bn9Mq1Wq8Er5Yu7Io9Pa2Sd4Fg6Hj0Kl3Zx5C' },
+    { fp: 'SHA256:Wq8Er5Yu7Io9Pa2Sd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1Rd4F', type: 'sk-ssh-ed25519@openssh.com', comment: 'yubikey@ops-liwei', signs: 96, loaded: '12-01 10:44', status: 'active', locked: false, pub: 'AAAAGnNrLXNzaC1lZDI1NTE5QG9wZW5zc2guY29tAAAAIQ==' },
+    { fp: 'SHA256:Pa2Sd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1Wq8Er5Yu7Io9Zx5', type: 'ssh-ed25519', comment: 'old@ci-runner-legacy', signs: 0, loaded: '06-04 16:35', status: 'disabled', locked: false, pub: 'AAAAC3NzaC1lZDI1NTE5AAAAIPa2Sd4Fg6Hj0Kl3Zx5Cv7Bn9Mq1Wq8Er5Yu7Io9Zx5' }
+  ],
+  clients: [
+    { id: 'cg_live_7f3c9a21', name: 'CI Runner · prod', sub: 'gitlab-runner · 4 并发', env: '生产', ips: ['10.24.8.0/24'], status: 'active', created: '2026-09-12', last: '2 分钟前', signs: '18,420', expire: null },
+    { id: 'cg_live_b91e4d07', name: '跳板机 jump-01', sub: 'bastion · ssh-agent 转发', env: '生产', ips: ['10.24.9.10/32'], status: 'active', created: '2026-08-04', last: '12 秒前', signs: '2,616', expire: '2027-02-04' },
+    { id: 'cg_live_c5d8f3aa', name: 'GitLab 签名服务', sub: 'commit-signer · 容器', env: '生产', ips: ['10.24.12.0/24'], status: 'active', created: '2026-10-30', last: '3 分钟前', signs: '8,631', expire: '2027-04-30' },
+    { id: 'cg_stg_4a02e6b1', name: '预发环境 Runner', sub: 'gitlab-runner · 1 并发', env: '预发', ips: ['10.30.0.0/16'], status: 'active', created: '2026-11-19', last: '26 分钟前', signs: '864', expire: '2026-12-20' },
+    { id: 'cg_dev_e17a5c93', name: '开发沙箱', sub: 'sandbox · 无固定出口', env: '开发', ips: ['0.0.0.0/0'], status: 'disabled', created: '2026-11-30', last: '3 天前', signs: '0', expire: '2026-12-30' },
+    { id: 'cg_live_2d8f0b41', name: '旧版 CI Runner', sub: 'runner-legacy · 已迁移', env: '生产', ips: ['10.24.7.9/32'], status: 'revoked', created: '2026-06-04', last: '38 天前', signs: '0', expire: '2026-09-04' }
+  ],
+  logs: [
+    { t: '15:29:04', client: 'CI Runner · prod', req: 'SIGN_REQUEST', fp: 'SHA256:9xQ2vL7m…', alg: 'ssh-ed25519', use: 'Git 提交签名 · deploy-svc', res: 'pass', ms: 3, ip: '10.24.8.71', rid: 'req_90d5a3', data: '2f8a1c…9b04', sig: 'zQ3vL7mR4pKd0aZ8nJ3hTcY6bW…' },
+    { t: '15:28:51', client: '跳板机 jump-01', req: 'SIGN_REQUEST', fp: 'SHA256:Kp7Rt2Yw…', alg: 'ssh-ed25519', use: 'SSH 认证 · liwei@db-prod-03', res: 'pass', ms: 2, ip: '10.24.9.10', rid: 'req_92899a', data: '7b1e02…4c88', sig: 'Rk2Ws9Bn4Vc6Xd1Zf3Gh5Jm8Lq…' },
+    { t: '15:28:44', client: '预发环境 Runner', req: 'SIGN_REQUEST', fp: 'SHA256:9xQ2vL7m…', alg: 'ssh-ed25519', use: 'Git 提交签名 · release-bot', res: 'deny', ms: 1, ip: '10.40.7.22', reason: '来源 IP 不在白名单', detail: '该客户端仅允许 10.30.0.0/16，实际来源 10.40.7.22（出口 IP 变更）', rid: 'req_943d91', data: '—', sig: '—' },
+    { t: '15:28:12', client: 'GitLab 签名服务', req: 'SIGN_REQUEST', fp: 'SHA256:Rd4Fg6Hj…', alg: 'ecdsa-sha2-nistp256', use: 'Git 提交签名 · v2.11.4', res: 'pass', ms: 4, ip: '10.24.12.14', rid: 'req_95f188', data: '9e4b71…0d3a', sig: 'MEUCIQDx3Tn8Wq1Er5Yu7Io…' },
+    { t: '15:27:58', client: 'CI Runner · prod', req: 'LIST_IDENTITIES', fp: '—', alg: '—', use: '尝试枚举已托管密钥', res: 'deny', ms: 1, ip: '10.24.8.71', reason: '仅开放签名接口', detail: 'API Key 只能调用 /sign，枚举密钥请到控制台查看', rid: 'req_97a57f', data: '—', sig: '—' },
+    { t: '15:27:40', client: '跳板机 jump-01', req: 'SIGN_REQUEST', fp: 'SHA256:3Tn8Wq1E…', alg: 'ssh-rsa (rsa-sha2-256)', use: 'SSH 认证 · legacy@app-07', res: 'deny', ms: 1, ip: '10.24.9.10', reason: '密钥已锁定', detail: '该密钥处于 lock 状态，需 ssh-add -X 解锁', rid: 'req_995976', data: '5a02c8…88e1', sig: '—' },
+    { t: '15:27:11', client: 'GitLab 签名服务', req: 'SIGN_REQUEST', fp: 'SHA256:Rd4Fg6Hj…', alg: 'ecdsa-sha2-nistp256', use: 'Git 提交签名 · v2.11.3', res: 'pass', ms: 3, ip: '10.24.12.14', rid: 'req_9b0d6d', data: '3d7f19…aa52', sig: 'MEUCIQDk7Bn9Mq1Wq8Er5Yu7…' },
+    { t: '15:26:48', client: '未知客户端', req: 'SIGN_REQUEST', fp: 'SHA256:Pa2Sd4Fg…', alg: 'ssh-ed25519', use: '—', res: 'deny', ms: 0, ip: '203.0.113.44', reason: 'API Key 无效', detail: 'Authorization: Bearer 中的 Key 未匹配任何启用中的客户端', rid: '—', data: '—', sig: '—' },
+    { t: '15:26:20', client: '预发环境 Runner', req: 'ADD_IDENTITY', fp: '—', alg: 'ssh-ed25519', use: '尝试向 agent 投递私钥', res: 'deny', ms: 1, ip: '10.30.4.22', reason: '仅开放签名接口', detail: 'API Key 只能调用 /sign，投递私钥请走控制台生成或整库加密恢复', rid: 'req_9cc164', data: '—', sig: '—' },
+    { t: '15:25:57', client: 'CI Runner · prod', req: 'SIGN_REQUEST', fp: 'SHA256:9xQ2vL7m…', alg: 'ssh-ed25519', use: 'Git 提交签名 · deploy-svc', res: 'pass', ms: 3, ip: '10.24.8.71', rid: 'req_9e755b', data: '6b3a90…1f27', sig: 'zQ3vL7mR4pKd0aZ8nJ3hTcY6bW…' },
+    { t: '15:25:33', client: '跳板机 jump-01', req: 'REMOVE_IDENTITY', fp: 'SHA256:3Tn8Wq1E…', alg: 'ssh-rsa', use: '尝试从 agent 卸载密钥', res: 'deny', ms: 2, ip: '10.24.9.10', reason: '仅开放签名接口', detail: 'API Key 只能调用 /sign，卸载密钥请到控制台操作', rid: 'req_a02952', data: '—', sig: '—' },
+    { t: '15:24:59', client: '备份任务 vault-sync', req: 'SIGN_REQUEST', fp: 'SHA256:Zx5Cv7Bn…', alg: 'ssh-ed25519', use: 'SSH 认证 · vault@backup-02', res: 'pass', ms: 2, ip: '10.24.20.6', rid: 'req_a1dd49', data: 'e0c514…7762', sig: 'Qm1Wq8Er5Yu7Io9Pa2Sd4Fg6…' }
+  ],
+  channels: [
+    { id: 'wecom', name: '企业微信机器人', desc: 'webhook · 运维告警群', on: true, c1: '#2f9e63', c2: '#3faa63',
+      cfg: { url: 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=9c1f4b7e2d384a918f603e5b7c2a1d04', msgtype: 'markdown · 卡片', timeout: '5 秒', mention: '13800138000' } },
+    { id: 'mail', name: '邮件', desc: 'secops@internal · 8 人', on: true, c1: '#3f66e8', c2: '#5b7ff5',
+      cfg: { host: 'smtp.internal', port: '587', tls: 'STARTTLS', from: 'ssh-agent@internal', user: 'agent-alert', pass: 'a1b2c3d4e5f6a7b8', to: 'secops@internal\noncall@internal' } },
+    { id: 'syslog', name: 'Syslog / SIEM', desc: 'udp://10.24.1.9:514 · RFC5424', on: true, c1: '#5b45e8', c2: '#7b5cff',
+      cfg: { proto: 'UDP', host: '10.24.1.9', port: '514', fmt: 'RFC5424', facility: 'auth (4)', app: 'ssh-agent' } },
+    { id: 'hook', name: '自定义 Webhook', desc: 'https://alerts.internal/agent', on: false, c1: '#d9822b', c2: '#e0973d',
+      cfg: { url: 'https://alerts.internal/agent', method: 'POST', ct: 'application/json', token: 'whk_5f8a2c94d1e7', retry: '2 次 · 5s 退避', tmo: '5 秒' } }
+  ],
+  rules: [
+    { cond: '签名失败 / 拒绝率 > 1%（5 分钟窗口）', to: '企业微信 · 邮件 · Syslog', lv: 'P1', on: true },
+    { cond: '单客户端签名调用量较基线突增 > 300%', to: '企业微信 · 邮件', lv: 'P1', on: true },
+    { cond: '非白名单 IP 发起签名请求', to: '企业微信 · Syslog', lv: 'P1', on: true },
+    { cond: '无效或已吊销的 API Key 请求 ≥ 10 次/分钟', to: '企业微信 · 邮件', lv: 'P2', on: true },
+    { cond: '单客户端签名请求 > 2000 次/分钟，或非 /sign 接口调用 > 10 次/分钟', to: '企业微信', lv: 'P2', on: true },
+    { cond: '托管密钥 / 客户端 API Key 7 天内到期（不过期 Key 不计入）', to: '邮件', lv: 'P3', on: true },
+    { cond: 'agent 进程重启或监听端点掉线', to: '企业微信 · Syslog', lv: 'P1', on: false }
+  ],
+  audit: [
+    { t: '15:24:07', who: 'liwei@internal', act: '登录管理台', tgt: '密码通过 · 管理员', ip: '10.24.3.12' },
+    { t: '15:22:41', who: 'liwei@internal', act: '吊销客户端 API Key', tgt: 'cg_live_2d8f0b41 · 旧版 CI Runner', ip: '10.24.3.12' },
+    { t: '15:04:10', who: 'liwei@internal', act: '导出密钥库加密备份', tgt: '7 把密钥 · aes-256-gcm · 口令未记录', ip: '10.24.3.12' },
+    { t: '14:58:09', who: 'liwei@internal', act: '轮换托管密钥', tgt: 'SHA256:Rd4Fg6Hj…', ip: '10.24.3.12' },
+    { t: '14:41:33', who: 'liwei@internal', act: '登录失败', tgt: '密码不正确 · 第 1 次', ip: '10.24.3.12' },
+    { t: '14:31:52', who: 'liwei@internal', act: '锁定密钥', tgt: 'SHA256:3Tn8Wq1E…', ip: '10.24.3.12' },
+    { t: '13:07:15', who: 'system', act: '自动轮换托管密钥', tgt: 'SHA256:Zx5Cv7Bn… · vault-sync', ip: '—' },
+    { t: '11:44:03', who: 'liwei@internal', act: '新增客户端授权', tgt: 'cg_dev_e17a5c93 · 开发沙箱', ip: '10.24.3.12' },
+    { t: '09:31:20', who: 'lichen@internal', act: '登录失败', tgt: '账号不存在 · 来源 IP 不在办公网段', ip: '203.0.113.44' },
+    { t: '09:12:38', who: 'liwei@internal', act: '修改报警规则', tgt: 'R-04 无效 API Key 探测阈值', ip: '10.24.3.12' },
+    { t: '08:41:20', who: 'liwei@internal', act: '将客户端有效期改为不过期', tgt: 'cg_live_7f3c9a21 · CI Runner · prod', ip: '10.24.3.12' }
+  ]
+};
+
+/* ================================================================
+   工具
+================================================================ */
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => [...r.querySelectorAll(s)];
+const el = (t, c, h) => { const n = document.createElement(t); if (c) n.className = c; if (h != null) n.innerHTML = h; return n; };
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+
+function toast(msg) {
+  const t = el('div', 'toast', `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 12.5l5 5 10-11"/></svg><span>${esc(msg)}</span>`);
+  $('#toastHost').appendChild(t);
+  setTimeout(() => {
+    t.style.transition = 'opacity .24s, transform .24s'; t.style.opacity = 0; t.style.transform = 'translateY(5px)';
+    setTimeout(() => t.remove(), 250);
+  }, 2000);
+}
+
+function copy(text, label) {
+  const done = () => toast(label || '已复制到剪贴板');
+  if (navigator.clipboard && window.isSecureContext) {
+    navigator.clipboard.writeText(text).then(done).catch(() => fb());
+  } else fb();
+  function fb() {
+    const ta = el('textarea'); ta.value = text;
+    ta.style.cssText = 'position:fixed;opacity:0;top:0;left:0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); done(); } catch (e) { toast('复制失败，请手动选择'); }
+    ta.remove();
+  }
+}
+
+const ICO = {
+  warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 8v5M12 16.5h.01"/><path d="M12 3.8l8.5 15H3.5z"/></svg>',
+  info: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 8h.01M11 12h1v4h1"/></svg>',
+  plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>',
+  search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><circle cx="11" cy="11" r="6.4"/><path d="M16 16l4 4"/></svg>',
+  dl: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v10M8 10.5l4 4 4-4M5 19h14"/></svg>',
+  shield: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.4l7 2.9v6c0 4.1-3 7.2-7 9.3-4-2.1-7-5.2-7-9.3v-6z"/></svg>',
+  user: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.8 20c0-3.6 3.2-5.6 7.2-5.6s7.2 2 7.2 5.6"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4.8" y="10.4" width="14.4" height="9.6" rx="2.4"/><path d="M8.2 10.4V7.8a3.8 3.8 0 0 1 7.6 0v2.6"/></svg>',
+  eye: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 12S6 6.4 12 6.4 21.4 12 21.4 12 18 17.6 12 17.6 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="2.7"/></svg>',
+  eyeOff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 4l16 16"/><path d="M9.6 5.8A9.5 9.5 0 0 1 12 5.5c6 0 9.4 5.6 9.4 5.6a17 17 0 0 1-2.7 3.4M6.4 8.2A16.6 16.6 0 0 0 2.6 11.1S6 16.7 12 16.7a9 9 0 0 0 3.3-.6"/></svg>',
+  out: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 8V5.6a1.6 1.6 0 0 0-1.6-1.6H5.6A1.6 1.6 0 0 0 4 5.6v12.8a1.6 1.6 0 0 0 1.6 1.6h7.3a1.6 1.6 0 0 0 1.6-1.6V16"/><path d="M9.6 12h10.2M16.4 8.6l3.4 3.4-3.4 3.4"/></svg>',
+  switch: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7.5 8.5h9l-2.4-2.4M16.5 15.5h-9l2.4 2.4"/></svg>',
+  help: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.6"/><path d="M9.8 9.6a2.3 2.3 0 0 1 4.4.8c0 1.6-2.2 1.8-2.2 3.2"/><path d="M12 16.8h.01"/></svg>',
+  chev: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 6.5l5.5 5.5-5.5 5.5"/></svg>',
+  send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.4 3.6L10.6 13.4"/><path d="M20.4 3.6l-6 16.8-3.8-6.8-6.8-3.8z"/></svg>'
+};
+
+function spark(vals, w, h, color) {
+  const max = Math.max(...vals), min = Math.min(...vals), n = vals.length;
+  const X = i => (i / (n - 1)) * w;
+  const Y = v => h - 3 - ((v - min) / (max - min || 1)) * (h - 9);
+  const pts = vals.map((v, i) => `${X(i).toFixed(1)},${Y(v).toFixed(1)}`).join(' ');
+  return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none" style="width:100%;height:${h}px;display:block">
+    <defs><linearGradient id="sg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="${color}" stop-opacity=".16"/><stop offset="100%" stop-color="${color}" stop-opacity="0"/>
+    </linearGradient></defs>
+    <polygon points="0,${h} ${pts} ${w},${h}" fill="url(#sg)"/>
+    <polyline points="${pts}" fill="none" stroke="${color}" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round"/>
+  </svg>`;
+}
+
+function bindSwitches(root, onChange) {
+  $$('.switch', root).forEach(s => s.addEventListener('click', () => {
+    if (s.disabled) return;
+    const v = s.getAttribute('aria-checked') === 'true';
+    s.setAttribute('aria-checked', v ? 'false' : 'true');
+    onChange && onChange(s, !v);
+  }));
+}
+
+/* ================================================================
+   侧栏
+================================================================ */
+function buildNav() {
+  $('#nav').innerHTML = NAV.map(g => `
+    <div class="grp">${esc(g.grp)}</div>
+    ${g.items.map(it => `
+      <a href="#${it.id}" data-id="${it.id}" data-tab="${it.tab ? 1 : 0}">
+        <span class="ic" style="background:linear-gradient(158deg, ${it.c1}, ${it.c2})">${IC[it.icon]}</span>
+        <span>${esc(it.label)}</span>
+        ${it.cnt ? `<span class="cnt${it.alert ? ' alert' : ''}">${esc(it.cnt)}</span>` : ''}
+      </a>`).join('')}
+  `).join('');
+}
+
+/* 顶栏「更多」菜单：只在窄屏出现，承载不占底部标签的项 */
+function toggleMoreMenu() {
+  const ex = $('#navMenu');
+  if (ex) { ex.remove(); $('#moreBtn').setAttribute('aria-expanded', 'false'); return; }
+  const m = el('div', 'nav-menu');
+  m.id = 'navMenu';
+  const cur = (location.hash || '#overview').replace('#', '');
+  m.innerHTML = `
+    <div class="lb">更多</div>
+    ${NAV_ITEMS.filter(i => !i.tab).map(it => `
+      <button data-go="${it.id}" class="${cur === it.id ? 'on' : ''}">
+        <span class="ic" style="background:linear-gradient(158deg, ${it.c1}, ${it.c2})">${IC[it.icon]}</span>
+        <span>${esc(it.short || it.label)}</span>
+        ${it.cnt ? `<span class="cnt${it.alert ? ' alert' : ''}">${esc(it.cnt)}</span>` : ''}
+      </button>`).join('')}`;
+  $('.topbar').appendChild(m);
+  $('#moreBtn').setAttribute('aria-expanded', 'true');
+  m.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-go]');
+    if (b) { m.remove(); $('#moreBtn').setAttribute('aria-expanded', 'false'); go(b.dataset.go); }
+  });
+}
+
+function setActive(id) {
+  $$('#nav a').forEach(a => a.classList.toggle('on', a.dataset.id === id));
+  /* 当前页落在「更多」里时，顶栏按钮保持高亮，让用户知道自己在哪一层 */
+  const inMore = MORE_IDS.includes(id);
+  const mb = $('#moreBtn');
+  if (mb) mb.classList.toggle('on', inMore);
+  const t = TITLES[id] || ['', '概览'];
+  $('#crumb').innerHTML = `${esc(t[0])}<b>${esc(t[1])}</b>`;
+}
+
+/* ================================================================
+   视图
+================================================================ */
+const VIEWS = {};
+let kFilter = 'all', kQuery = '';
+let cFilter = 'all', cQuery = '';
+let lFilter = 'all', lQuery = '', lSel = null;
+let aTab = 'ch';
+
+/* ---- 概览 ---- */
+VIEWS.overview = () => {
+  const series = [42,38,51,60,55,72,68,84,76,95,88,104,92,118,110,132,121,143,130,156];
+  return `<div class="pad">
+    
+    <div class="stats" style="margin-bottom:12px">
+      <div class="stat"><div class="k">有效 API Key</div><div class="v">4<small>/ 6</small></div><div class="d">4 启用 · 1 停用 · 1 吊销</div></div>
+      <div class="stat"><div class="k">托管密钥</div><div class="v">7<small>把</small></div><div class="d warn">1 把处于锁定</div></div>
+      <div class="stat"><div class="k">今日签名</div><div class="v">31.5k</div><div class="d up">较昨日 +8.4%</div></div>
+      <div class="stat"><div class="k">平均签名耗时</div><div class="v">2.4<small>ms</small></div><div class="d">P99 11 ms</div></div>
+    </div>
+
+    <div class="ov-grid">
+      <div class="card-sec">
+        <h5>签名请求速率<span class="r">每 5 分钟 · 近 100 分钟</span></h5>
+        <div style="display:flex;align-items:baseline;gap:6px;margin-bottom:5px">
+          <span style="font-size:23px;font-weight:650;letter-spacing:-.022em">156</span>
+          <span style="font-size:10.8px;color:#9a9a9f">次 / 5min</span>
+        </div>
+        ${spark(series, 520, 92, '#3f6df5')}
+        <div style="display:flex;gap:13px;margin-top:8px;font-size:10.4px;color:#9a9a9f">
+          <span><i style="display:inline-block;width:6px;height:6px;border-radius:2px;background:#3f6df5;margin-right:4px;vertical-align:1px"></i>成功签名</span>
+          <span><i style="display:inline-block;width:6px;height:6px;border-radius:2px;background:#cf4a3f;margin-right:4px;vertical-align:1px"></i>拒绝 / 失败（24h 41 次）</span>
+        </div>
+      </div>
+
+      <div class="card-sec">
+        <h5>监听端点</h5>
+        ${[
+          ['Unix socket','/run/ssh-agent/agent.sock','b-green','监听'],
+          ['HTTPS','agent.internal:9022 · TLS 1.3','b-green','监听']
+        ].map(([n,a,cls,st]) => `
+          <div style="display:flex;align-items:center;gap:9px;padding:7px 0;border-bottom:1px solid var(--line-soft)">
+            <div style="flex:1;min-width:0">
+              <div style="font-size:11px;color:#9a9a9f">${esc(n)}</div>
+              <div class="mono-s" style="color:#33333a;margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(a)}</div>
+            </div>
+            <span class="badge ${cls}">${st}</span>
+          </div>`).join('')}
+        <p class="hint" style="margin:9px 0 0">身份靠 <span class="chip">Authorization: Bearer</span> 里的 API Key 校验，传输安全由 <b>HTTPS</b>（TLS 1.3）保证，agent 不额外要求请求级签名。Key 校验通过即可对任意已加载密钥发起签名，响应写回后连接即关闭，不保持会话。</p>
+      </div>
+    </div>
+
+    <div class="card-sec">
+      <h5>待处理<span class="r">3 项</span></h5>
+      ${[
+        ['P1','#c0392b','预发环境 Runner 来源 IP 被拒','15:28:44 · 出口 IP 变为 10.40.7.22，不在 10.30.0.0/16 白名单内','logs'],
+        ['P2','#c2761d','未知客户端 203.0.113.44 尝试签名','15:26:48 · API Key 无效，来源 IP 已封禁 10 分钟','logs'],
+        ['P3','#6d6d73','2 把托管密钥 30 天内到期','建议提前轮换：新密钥生成后解绑旧密钥，无需停机','keys']
+      ].map(([lv,c,title,sub,to]) => `
+        <div style="display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-bottom:1px solid var(--line-soft)">
+          <span class="lv" style="color:${c};margin-top:1px">${lv}</span>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:12.2px;color:#2e2e35;font-weight:560">${esc(title)}</div>
+            <div style="font-size:10.8px;color:#9a9a9f;margin-top:2px">${esc(sub)}</div>
+          </div>
+          <button class="btn btn-sm btn-ghost" data-go="${to}">查看</button>
+        </div>`).join('')}
+    </div>
+  </div>`;
+};
+
+/* ---- 托管密钥 ---- */
+VIEWS.keys = () => `<div class="pad">
+  <div class="stats" style="margin-bottom:12px">
+    <div class="stat"><div class="k">托管密钥</div><div class="v" id="kCount">7<small>个</small></div><div class="d">ed25519 × 5 · rsa × 1 · ecdsa × 1</div></div>
+    <div class="stat"><div class="k">锁定中</div><div class="v" id="kLocked">1<small>个</small></div><div class="d warn">ssh-add -X 可解锁</div></div>
+    <div class="stat"><div class="k">今日签名</div><div class="v">31.5k</div><div class="d up">87% 来自 ed25519</div></div>
+    <div class="stat"><div class="k">硬件密钥</div><div class="v">1<small>把</small></div><div class="d">YubiKey · 需触碰确认</div></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="search">${ICO.search}<input id="kSearch" placeholder="注释 / 类型 / 用途" value="${esc(kQuery)}" /></div>
+    <div class="seg" id="kSeg">
+      ${[['all','全部'],['active','已加载'],['locked','锁定'],['disabled','已卸载']].map(([f,l]) =>
+        `<button data-f="${f}" class="${kFilter === f ? 'on' : ''}">${l}</button>`).join('')}
+    </div>
+    <div class="grow"></div>
+    <button class="btn btn-sm" data-act="gen">${ICO.plus}生成密钥</button>
+    <button class="btn btn-sm" data-act="backup">${ICO.dl}备份密钥库</button>
+    <button class="btn btn-sm btn-blue" data-act="restore">恢复密钥库</button>
+  </div>
+
+  <div class="tbl-scroll" id="kTable"></div>
+  <p class="hint" style="margin-top:12px">私钥只在 agent 进程内使用，<b>任何接口都不返回私钥明文</b>，控制台也无法读取。整库备份与恢复均为加密包，<b>不提供明文导出通道</b>。指纹在密钥详情中查看。</p>
+</div>`;
+
+function renderKeyTable(root) {
+  const box = $('#kTable', root);
+  if (!box) return;
+  const rows = DB.keys.filter(k => {
+    const f = kFilter === 'all' ? true
+      : kFilter === 'locked' ? k.locked
+      : kFilter === 'active' ? (k.status === 'active' && !k.locked)
+      : k.status === 'disabled';
+    const q = kQuery.toLowerCase();
+    return f && (!q || k.fp.toLowerCase().includes(q) || k.comment.toLowerCase().includes(q) || k.type.includes(q));
+  });
+  $('#kCount', root).innerHTML = `${DB.keys.length}<small>个</small>`;
+  $('#kLocked', root).innerHTML = `${DB.keys.filter(k => k.locked).length}<small>个</small>`;
+
+  box.innerHTML = rows.length ? `<table>
+    <thead><tr>
+      <th style="width:40%">密钥</th>
+      <th class="nowrap" style="text-align:right">今日签名</th><th class="nowrap">加载时间</th><th>状态</th><th style="width:100px"></th>
+    </tr></thead>
+    <tbody>${rows.map(k => `<tr class="clickable" data-detail="${esc(k.fp)}">
+      <td>
+        <div style="font-weight:560;color:#22222a;font-size:12.2px">${esc(k.comment)}</div>
+        <div style="margin-top:4px"><span class="chip">${esc(k.type.replace('@openssh.com',''))}</span>
+        <span class="muted" style="font-size:10.4px;margin-left:6px">指纹见详情</span></div>
+      </td>
+      <td class="mono-s nowrap" style="text-align:right">${k.signs.toLocaleString()}</td>
+      <td class="muted nowrap" style="font-size:11.2px">${esc(k.loaded)}</td>
+      <td>${k.status === 'disabled'
+        ? '<span class="badge b-gray">已卸载</span>'
+        : k.locked ? '<span class="badge b-orange">已锁定</span>' : '<span class="badge b-green">已加载</span>'}</td>
+      <td class="nowrap" style="text-align:right">
+        <button class="btn btn-sm" data-lock="${esc(k.fp)}">${k.locked ? '解锁' : '锁定'}</button>
+        <button class="btn btn-sm btn-ghost" data-detail="${esc(k.fp)}" title="详情">⋯</button>
+      </td>
+    </tr>`).join('')}</tbody></table>` : `<div class="empty">没有匹配的密钥</div>`;
+}
+
+/* ---- 客户端授权 ---- */
+const CSTAT = { active: ['b-green','启用'], disabled: ['b-orange','已停用'], revoked: ['b-red','已吊销'] };
+const ENVC = { '生产': '', '预发': ' stg', '开发': ' dev' };
+
+/* 到期时间：null 表示不过期。按日历天数算，避免同一天出现 1 天误差 */
+const TODAY0 = new Date(); TODAY0.setHours(0, 0, 0, 0);
+function daysLeft(s) { return Math.round((new Date(s + 'T00:00:00') - TODAY0) / 864e5); }
+function expireCell(c) {
+  if (!c.expire) return '<span class="chip" style="background:#eef2fe;color:#3358cc">不过期</span>';
+  const d = daysLeft(c.expire);
+  const soon = c.status === 'active' && d <= 30;
+  return `<span class="mono-s" style="font-size:10.8px;color:${soon ? '#b77320' : '#8b8b90'}">${esc(c.expire)}</span>` +
+    (soon ? `<div style="font-size:9.6px;color:#b77320;margin-top:1px">${d > 0 ? d + ' 天后到期' : '已过期'}</div>` : '');
+}
+
+VIEWS.clients = () => `<div class="pad">
+  <div class="stats" style="margin-bottom:12px">
+    <div class="stat"><div class="k">授权客户端</div><div class="v" id="cCount">6<small>个</small></div><div class="d">4 启用 · 1 停用 · 1 吊销</div></div>
+    <div class="stat"><div class="k">不过期 Key</div><div class="v">${DB.clients.filter(c => !c.expire && c.status === 'active').length}<small>个</small></div><div class="d">无到期日 · 仅靠吊销下线</div></div>
+    <div class="stat"><div class="k">30 天内到期</div><div class="v">${DB.clients.filter(c => c.expire && c.status === 'active' && daysLeft(c.expire) <= 30).length}<small>个</small></div><div class="d warn">到期即失效 · 提前轮换</div></div>
+    <div class="stat"><div class="k">被拒绝请求</div><div class="v">41<small>次</small></div><div class="d">占比 0.13%</div></div>
+  </div>
+
+  <div class="toolbar">
+    <div class="search">${ICO.search}<input id="cSearch" placeholder="客户端 / API Key / IP" value="${esc(cQuery)}" /></div>
+    <div class="seg" id="cSeg">
+      ${[['all','全部'],['active','启用'],['disabled','停用'],['revoked','吊销']].map(([f,l]) =>
+        `<button data-f="${f}" class="${cFilter === f ? 'on' : ''}">${l}</button>`).join('')}
+    </div>
+    <div class="grow"></div>
+    <button class="btn btn-sm btn-blue" data-act="issue">${ICO.plus}签发新 Key</button>
+  </div>
+
+  <div class="tbl-scroll" id="cTable"></div>
+  <p class="hint" style="margin-top:12px">API Key 只有一个用途：<b>签名鉴权</b>。请求通过 <span class="chip">Authorization: Bearer &lt;key&gt;</span> 头携带，校验通过即可对 agent 托管的任意一把未锁定密钥发起签名 —— 不存在按接口或按密钥划分的权限。Key 与密钥之间没有绑定关系；泄露时吊销这一把即可止血。有效期可选天数值或不设到期（不过期），<b>不过期的 Key 只能靠停用或吊销下线</b>。</p>
+</div>`;
+
+function renderClientTable(root) {
+  const box = $('#cTable', root);
+  if (!box) return;
+  const rows = DB.clients.filter(c => {
+    const q = cQuery.toLowerCase();
+    return (cFilter === 'all' || c.status === cFilter) &&
+      (!q || c.name.toLowerCase().includes(q) || c.id.toLowerCase().includes(q) || c.ips.join(',').includes(q));
+  });
+  $('#cCount', root).innerHTML = `${DB.clients.length}<small>个</small>`;
+
+  box.innerHTML = rows.length ? `<table>
+    <thead><tr>
+      <th style="width:25%">客户端 / API Key</th><th>环境</th><th class="nowrap">来源限制</th>
+      <th class="nowrap" style="text-align:right">累计签名</th><th class="nowrap">有效期</th>
+      <th>状态</th><th class="nowrap">最近使用</th><th style="width:92px"></th>
+    </tr></thead>
+    <tbody>${rows.map(c => `<tr class="clickable" data-row="${esc(c.id)}">
+      <td>
+        <div style="font-weight:560;color:#22222a">${esc(c.name)}</div>
+        <div class="muted" style="font-size:10.8px;margin-top:1px">${esc(c.sub)}</div>
+        <div style="margin-top:5px"><span class="fp" data-copy="${esc(c.id)}">${esc(c.id)}</span></div>
+      </td>
+      <td><span class="chip env${ENVC[c.env] || ''}">${esc(c.env)}</span></td>
+      <td class="mono-s muted" style="font-size:10.6px">${esc(c.ips[0])}${c.ips.length > 1 ? ' +' + (c.ips.length - 1) : ''}</td>
+      <td class="mono-s nowrap" style="text-align:right">${esc(c.signs)}</td>
+      <td class="nowrap">${expireCell(c)}</td>
+      <td><span class="badge ${CSTAT[c.status][0]}">${CSTAT[c.status][1]}</span></td>
+      <td class="muted nowrap" style="font-size:11.2px">${esc(c.last)}</td>
+      <td class="nowrap" style="text-align:right">
+        <button class="btn btn-sm" data-toggle="${esc(c.id)}" ${c.status === 'revoked' ? 'disabled' : ''}>${c.status === 'active' ? '停用' : '启用'}</button>
+        <button class="btn btn-sm btn-ghost" data-open="${esc(c.id)}">⋯</button>
+      </td>
+    </tr>`).join('')}</tbody></table>` : `<div class="empty">没有匹配的客户端</div>`;
+}
+
+/* 列表 + 顶部统计一起刷新（有效期/状态变更会影响统计口径） */
+function refreshClients() {
+  const v = $('#view');
+  if (!v || (location.hash || '').replace('#', '') !== 'clients') return;
+  v.innerHTML = VIEWS.clients();
+  bindView('clients', v);
+}
+
+/* ---- 签名日志 ---- */
+const RRES = { pass: ['b-green','成功'], deny: ['b-red','拒绝'] };
+const RCLS = { SIGN_REQUEST: 'b-blue', LIST_IDENTITIES: 'b-gray', ADD_IDENTITY: 'b-orange', REMOVE_IDENTITY: 'b-purple' };
+
+/* 一次请求在 agent 内部的阶段拆解。总耗时 = l.ms，按固定权重分配，保证列表与详情一致。
+   拒绝分两种路径：来源 IP 在握手后即被丢弃，走不到验 Key。 */
+const PHASE_W = {
+  pass: [['连接接入', .1], ['API Key 校验', .12], ['密钥状态检查', .14], ['签名计算', .52], ['响应写回并断开', .12]],
+  deny: [['连接接入', .14], ['API Key 校验', .22], ['校验不通过，拒绝', .52], ['关闭连接', .12]],
+  denyIp: [['TLS 握手', .22], ['来源 IP 白名单校验', .3], ['校验不通过，拒绝', .36], ['关闭连接', .12]]
+};
+function phases(l) {
+  const key = l.res === 'deny' && l.reason === '来源 IP 不在白名单' ? 'denyIp' : l.res;
+  const w = PHASE_W[key] || PHASE_W.pass;
+  const total = Math.max(l.ms, 0.4);
+  const out = w.map(([n, k]) => [n, Math.round(total * k * 10) / 10]);
+  // 补齐舍入误差，让各段之和等于列表里的总耗时
+  const diff = Math.round((total - out.reduce((a, p) => a + p[1], 0)) * 10) / 10;
+  out[out.length - 1][1] = Math.round((out[out.length - 1][1] + diff) * 10) / 10;
+  return out;
+}
+
+VIEWS.logs = () => `<div class="split">
+  <div class="left">
+    <div class="toolbar">
+      <div class="search">${ICO.search}<input id="lSearch" placeholder="客户端 / 指纹 / IP / 用途" value="${esc(lQuery)}" /></div>
+      <div class="seg" id="lSeg">
+        ${[['all','全部'],['pass','成功'],['deny','拒绝']].map(([f,l]) =>
+          `<button data-f="${f}" class="${lFilter === f ? 'on' : ''}">${l}</button>`).join('')}
+      </div>
+      <div class="grow"></div>
+      <select class="ipt" id="lRange" style="width:110px;height:30px;font-size:11.2px">
+        <option>近 15 分钟</option><option selected>近 1 小时</option><option>近 24 小时</option>
+      </select>
+      <button class="btn btn-sm" data-act="export">${ICO.dl}导出</button>
+    </div>
+    <div class="tbl-scroll" id="lTable"></div>
+  </div>
+  <div class="right" id="lDetail"></div>
+</div>`;
+
+function renderLogTable(root) {
+  const box = $('#lTable', root);
+  if (!box) return;
+  const rows = DB.logs.filter(l => {
+    const q = lQuery.toLowerCase();
+    return (lFilter === 'all' || l.res === lFilter) &&
+      (!q || l.client.toLowerCase().includes(q) || l.ip.includes(q) || l.use.toLowerCase().includes(q) || l.fp.toLowerCase().includes(q) || (l.reason || '').toLowerCase().includes(q));
+  });
+  box.innerHTML = rows.length ? `<table>
+    <thead><tr>
+      <th class="nowrap" style="width:60px">时间</th><th>客户端</th><th class="nowrap">类型</th>
+      <th>密钥</th><th class="nowrap">结果</th><th class="nowrap" style="text-align:right">耗时</th><th>来源</th>
+    </tr></thead>
+    <tbody>${rows.map(l => {
+      const i = DB.logs.indexOf(l);
+      return `<tr class="clickable${lSel === i ? ' sel' : ''}" data-i="${i}">
+        <td class="mono-s nowrap">${esc(l.t)}<div class="mono-s" style="font-size:9.6px;color:#b0b0b5;margin-top:2px">${esc(l.rid)}</div></td>
+        <td style="font-size:11.6px" class="nowrap">${esc(l.client)}</td>
+        <td><span class="badge ${RCLS[l.req] || 'b-gray'}" style="font-family:ui-monospace,Menlo,monospace;font-size:9.4px">${esc(l.req.replace('_REQUEST',''))}</span></td>
+        <td class="mono-s muted" style="font-size:10.2px">${esc(l.fp)}</td>
+        <td><span class="badge ${RRES[l.res][0]}">${RRES[l.res][1]}</span></td>
+        <td class="mono-s nowrap" style="text-align:right">${l.ms}ms</td>
+        <td class="mono-s muted" style="font-size:10.2px">${esc(l.ip)}</td>
+      </tr>`;
+    }).join('')}</tbody></table>` : `<div class="empty">当前筛选条件下没有日志</div>`;
+}
+
+function renderLogDetail(root, idx) {
+  const box = $('#lDetail', root);
+  if (!box) return;
+  if (idx == null) {
+    box.innerHTML = `<div class="detail-empty">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4h8.5L19 8.5V19a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 5 19V5.5A1.5 1.5 0 0 1 6.5 4z"/><path d="M14 4v5h5"/></svg>
+      <div>选择左侧任意一条记录<br>查看完整签名链与拒绝原因</div>
+    </div>`;
+    return;
+  }
+  box.innerHTML = logDetailHTML(DB.logs[idx]);
+}
+
+/* 日志详情正文：右栏与窄屏抽屉共用同一份内容，避免两处各写一遍导致口径不一致 */
+function logDetailHTML(l) {
+  const ok = l.res === 'pass';
+  return `
+    <div class="drawer-head">
+      <div style="display:flex;align-items:center;gap:7px;margin-bottom:2px">
+        <span style="font-size:13.2px;font-weight:640">${ok ? '签名成功' : '签名被拒绝'}</span>
+        <span class="badge ${RRES[l.res][0]}">${ok ? 'PASS' : 'DENY'}</span>
+      </div>
+      <div style="font-size:11.2px;color:#8b8b90">${esc(l.t)} · ${esc(l.client)} · ${esc(l.ip)}</div>
+    </div>
+    <div class="drawer-body">
+      <div class="dl">
+        <div>请求类型</div><div><span class="badge ${RCLS[l.req] || 'b-gray'}" style="font-family:ui-monospace,Menlo,monospace;font-size:9.4px">${esc(l.req)}</span></div>
+        <div>请求 ID</div><div class="mono-s">${esc(l.rid)}</div>
+        <div>密钥</div><div class="mono-s">${esc(l.fp)}</div>
+        <div>算法</div><div>${esc(l.alg)}</div>
+        <div>用途</div><div>${esc(l.use)}</div>
+        ${ok ? '' : `<div>拒绝原因</div><div style="color:#bf453a;font-weight:560">${esc(l.reason)}</div>
+        <div>说明</div><div>${esc(l.detail)}</div>`}
+      </div>
+
+      <div class="sec-t" style="margin-top:14px">处理阶段 · 合计 ${l.ms} ms</div>
+      <div style="margin-top:6px">
+        ${phases(l).map(([n, ms], i, arr) => {
+          const max = Math.max(...arr.map(p => p[1]), 0.1);
+          const last = i === arr.length - 1;
+          const c = l.res === 'deny' && last ? '#d9564a' : ['#3f6df5','#6089f7','#93aefb','#c0cefd','#dde5fe'][i] || '#dde5fe';
+          return `<div style="display:flex;align-items:center;gap:8px;padding:4px 0">
+            <div style="width:96px;flex:none;font-size:10.8px;color:#7d7d83">${esc(n)}</div>
+            <div style="flex:1;height:7px;border-radius:4px;background:#f0f0ec;overflow:hidden">
+              <i style="display:block;height:100%;width:${(ms / max * 100).toFixed(1)}%;background:${c};border-radius:4px"></i>
+            </div>
+            <div class="mono-s" style="width:44px;flex:none;text-align:right;font-size:10.4px;color:#4a4a52">${ms}ms</div>
+          </div>`;
+        }).join('')}
+      </div>
+
+      ${l.req === 'SIGN_REQUEST' ? `
+        <div class="sec-t">待签数据</div>
+        <div class="cb">data_sha256 = ${esc(l.data)}
+length      = ${ok ? '512 bytes' : '—'}</div>
+        <div class="sec-t">签名值（审计留痕）</div>
+        <div class="cb">${ok ? esc(l.sig) + '…\n（base64，共 83 字节）' : '— 请求被拦截，未进入签名阶段'}</div>
+      ` : ok ? `
+        <div class="note info">${ICO.info}<span>该请求为 agent 协议中的 <b>${esc(l.req)}</b> 消息，不产生签名值。</span></div>
+      ` : ''}
+
+      ${ok ? '' : `<div class="note warn">${ICO.warn}<span>${
+        l.reason === '密钥已锁定'
+          ? '密钥处于 lock 状态。需客户端执行 <code>ssh-add -X</code> 输入口令解锁，或在本控制台解除锁定。'
+          : l.reason === '仅开放签名接口'
+          ? '请求本身合法，但 agent 对外只暴露 <code>/sign</code> 一个接口。枚举、增删、锁定密钥都只在控制台进行 —— 若该客户端本意是管理密钥，请改由管理员在控制台操作。'
+          : l.reason === '来源 IP 不在白名单'
+          ? 'TCP 入口的 IP 白名单校验没过，请求在验 Key 之前就被丢弃。通常是客户端所在环境出口 IP 变了（容器重建、NAT 网关切换）。在客户端详情里核对白名单网段，或让调用方固定出口。'
+          : '请求头 <code>Authorization: Bearer</code> 里的 Key 未匹配任何启用中的客户端。可能是 Key 已吊销、已过期、拼写错误，或攻击探测 —— 建议核查该来源 IP。'
+      }</span></div>`}
+
+      <div style="display:flex;gap:7px;margin-top:14px">
+        <button class="btn btn-sm" data-log-client="${esc(l.client)}">查看该客户端</button>
+        <button class="btn btn-sm" data-act="ignore">标记为已知问题</button>
+      </div>
+    </div>`;
+}
+
+/* 窄屏判定：与 CSS 的 900px 断点保持一致，两处必须同步改 */
+function isNarrow() { return window.matchMedia('(max-width: 900px)').matches; }
+
+/* 窄屏下右栏被隐藏，日志详情改用抽屉，保持"点击行就有反馈" */
+function openLogDrawer(l) {
+  if (!l) return;
+  const w = openDrawer(logDetailHTML(l));
+  // 抽屉里的"查看该客户端"需要先关掉抽屉再跳转，否则新页面被压在下面
+  const btn = $('[data-log-client]', w);
+  if (btn) btn.addEventListener('click', () => { w.remove(); }, { once: true });
+  return w;
+}
+
+/* ---- 报警端 ---- */
+const CH_ICON = {
+  wecom: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M10.5 12.5c0 2.5-2.4 4.5-5.2 4.5-.7 0-1.4-.1-2-.3L1.5 17.5l.7-2.1A4.2 4.2 0 0 1 1 12.5C1 10 3.4 8 6.2 8"/><path d="M13 8.5c2.8 0 5.2 1.9 5.2 4.3 0 .9-.3 1.7-.9 2.4l.7 2.1-1.9-.8c-.6.2-1.2.3-1.9.3-2.8 0-5.2-1.9-5.2-4.3S10.2 8.5 13 8.5z"/></svg>',
+  mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5.5" width="18" height="13" rx="2.4"/><path d="M4 7l8 6 8-6"/></svg>',
+  syslog: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.4" width="18" height="6.2" rx="1.8"/><rect x="3" y="13.4" width="18" height="6.2" rx="1.8"/></svg>',
+  hook: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9 14.5L5.5 18a3 3 0 0 1-4-4l3.6-3.6"/><path d="M15 9.5L18.5 6a3 3 0 0 1 4 4l-3.6 3.6"/><path d="M8.5 15.5l7-7"/></svg>'
+};
+
+/* ---- 报警通道参数 ---- */
+/* 每个通道只暴露它自己真正有的字段，不做「通用表单」堆砌 */
+function chFields(id) {
+  if (id === 'wecom') return [
+    { k: 'url', label: 'Webhook 地址', type: 'text', wide: true,
+      hint: '企业微信群机器人 Webhook，机器人需在群内添加' },
+    { k: 'msgtype', label: '消息类型', type: 'select', opts: ['markdown · 卡片', 'text · 纯文本'] },
+    { k: 'timeout', label: '发送超时', type: 'select', opts: ['3 秒', '5 秒', '10 秒'] },
+    { k: 'mention', label: 'P1 额外 @ 手机号', type: 'text', wide: true,
+      hint: '留空则不额外提醒；多个号码用逗号分隔' }
+  ];
+  if (id === 'mail') return [
+    { k: 'host', label: 'SMTP 主机', type: 'text' },
+    { k: 'port', label: '端口', type: 'text' },
+    { k: 'tls', label: '加密方式', type: 'select', opts: ['STARTTLS', 'SSL/TLS', '不加密（仅内网）'] },
+    { k: 'from', label: '发件人', type: 'text' },
+    { k: 'user', label: '认证账号', type: 'text' },
+    { k: 'pass', label: '认证口令', type: 'password' },
+    { k: 'to', label: '收件人', type: 'textarea', wide: true,
+      hint: '每行一个地址，或同一行用逗号分隔' }
+  ];
+  if (id === 'syslog') return [
+    { k: 'proto', label: '传输协议', type: 'select', opts: ['UDP', 'TCP', 'TCP + TLS'] },
+    { k: 'host', label: '接收地址', type: 'text' },
+    { k: 'port', label: '端口', type: 'text' },
+    { k: 'fmt', label: '日志格式', type: 'select', opts: ['RFC5424', 'RFC3164', 'JSON'] },
+    { k: 'facility', label: 'Facility', type: 'select', opts: ['auth (4)', 'authpriv (10)', 'local0 (16)', 'local1 (17)'] },
+    { k: 'app', label: 'APP-NAME', type: 'text', hint: '写入 syslog 报文的应用标识' }
+  ];
+  return [
+    { k: 'url', label: '回调地址', type: 'text', wide: true, hint: '需为 HTTPS，生产环境不接受明文 HTTP' },
+    { k: 'method', label: '请求方法', type: 'select', opts: ['POST', 'PUT'] },
+    { k: 'ct', label: 'Content-Type', type: 'select', opts: ['application/json', 'application/x-www-form-urlencoded'] },
+    { k: 'token', label: '签名 Token', type: 'password', wide: true,
+      hint: '随请求头 X-Agent-Token 发送；轮换后旧值立即失效' },
+    { k: 'retry', label: '失败重试', type: 'select', opts: ['不重试', '2 次 · 5s 退避', '3 次 · 10s 退避'] },
+    { k: 'tmo', label: '请求超时', type: 'select', opts: ['3 秒', '5 秒', '10 秒'] }
+  ];
+}
+
+function chPayload(id) {
+  if (id === 'wecom') return `{
+  "msgtype": "markdown",
+  "markdown": {
+    "content": "**P1 签名拒绝率超阈值**\\n> 客户端：CI Runner · prod\\n> 5 分钟拒绝 41 次（1.8%）"
+  }
+}`;
+  if (id === 'mail') return `Subject: [P1] 签名拒绝率超阈值 · ssh-agent
+
+客户端：CI Runner · prod
+窗口：15:20–15:25（5 分钟）
+拒绝：41 次 / 2,264 次（1.8%）
+规则：R-01`;
+  if (id === 'syslog') return `<134>1 2026-12-07T15:29:04+08:00 agent.internal ssh-agent - R-01 [origin ip="10.24.8.71" client="cg_live_7f3c9a21"] P1 sign-deny-rate 1.8% exceeds 1%`;
+  return `POST /agent HTTP/1.1
+Content-Type: application/json
+X-Agent-Token: whk_••••••••••••
+
+{
+  "level": "P1",
+  "rule": "R-01",
+  "title": "签名拒绝率超阈值",
+  "client": "cg_live_7f3c9a21",
+  "value": 0.018,
+  "at": "2026-12-07T15:29:04+08:00"
+}`;
+}
+
+function openChannelDrawer(c) {
+  const fields = chFields(c.id);
+  const body = fields.map(f => {
+    const v = c.cfg[f.k] ?? '';
+    if (f.type === 'select') {
+      return `<div class="field" style="${f.wide ? 'grid-column:1/-1' : ''}">
+        <label>${esc(f.label)}</label>
+        <select class="ipt" data-cf="${f.k}">${f.opts.map(o => `<option${o === v ? ' selected' : ''}>${esc(o)}</option>`).join('')}</select>
+      </div>`;
+    }
+    if (f.type === 'textarea') {
+      return `<div class="field" style="grid-column:1/-1">
+        <label>${esc(f.label)}</label>
+        <textarea class="ipt" rows="3" data-cf="${f.k}">${esc(v)}</textarea>
+        ${f.hint ? `<div class="hint" style="font-size:10.6px">${esc(f.hint)}</div>` : ''}
+      </div>`;
+    }
+    if (f.type === 'password') {
+      /* 已保存的口令不回显，只标记「已设置」；留空表示不修改 */
+      const has = !!v;
+      return `<div class="field">
+        <label>${esc(f.label)}</label>
+        <div class="pw-wrap">
+          <input class="ipt" type="password" data-cf="${f.k}" data-secret="${has ? 1 : 0}"
+            value="" placeholder="${has ? '已设置 · 留空则不修改' : '未设置'}" autocomplete="off" />
+          <button class="pw-eye" data-pw="${f.k}" aria-label="显示或隐藏">${ICO.eye}</button>
+        </div>
+        ${f.hint ? `<div class="hint" style="font-size:10.6px">${esc(f.hint)}</div>` : ''}
+      </div>`;
+    }
+    return `<div class="field" style="${f.wide ? 'grid-column:1/-1' : ''}">
+      <label>${esc(f.label)}</label>
+      <input class="ipt" data-cf="${f.k}" value="${esc(v)}" autocomplete="off" />
+      ${f.hint ? `<div class="hint" style="font-size:10.6px">${esc(f.hint)}</div>` : ''}
+    </div>`;
+  }).join('');
+
+  const w = openDrawer(`
+    <div class="drawer-head">
+      <div style="display:flex;align-items:center;gap:9px">
+        <div class="ic" style="width:30px;height:30px;border-radius:9px;display:grid;place-items:center;color:#fff;flex:none;background:linear-gradient(158deg, ${c.c1}, ${c.c2})">${CH_ICON[c.id]}</div>
+        <div style="min-width:0">
+          <div style="font-size:13.8px;font-weight:640">${esc(c.name)}</div>
+          <div style="font-size:10.6px;color:#8b8b90;margin-top:1px">通道参数</div>
+        </div>
+        <div class="grow"></div>
+        <span class="badge ${c.on ? 'b-green' : 'b-gray'}">${c.on ? '已启用' : '已停用'}</span>
+      </div>
+    </div>
+    <div class="drawer-body">
+      <div class="cfg-form">${body}</div>
+
+      <div class="sec-t">投递测试</div>
+      <div style="display:flex;gap:7px;margin-top:7px;flex-wrap:wrap">
+        <button class="btn btn-sm" data-cf-test>${ICO.send}发送测试消息</button>
+        <span class="hint" style="align-self:center;font-size:10.6px">仅发往此通道，不影响其他通道</span>
+      </div>
+
+      <div class="sec-t">此通道会收到什么</div>
+      <div class="cb">${esc(chPayload(c.id))}</div>
+
+      <div class="note ${c.on ? 'info' : 'warn'}" style="margin-top:11px">${c.on ? ICO.info : ICO.warn}<span>${
+        c.on
+          ? '参数保存后立即生效，进行中的告警按新参数重投一次。口令类字段仅写入时可见，之后只显示掩码。'
+          : '该通道当前已停用，即使参数完整也不会投递。启用后需发送一条测试消息确认连通性。'
+      }</span></div>
+    </div>
+    <div class="drawer-foot">
+      <button class="btn btn-sm" data-cf-close>取消</button>
+      <div class="grow"></div>
+      <button class="btn btn-primary btn-sm" data-cf-save>保存参数</button>
+    </div>`);
+
+  $('[data-cf-close]', w).addEventListener('click', () => w.remove());
+  $('[data-cf-save]', w).addEventListener('click', () => {
+    $$('[data-cf]', w).forEach(i => {
+      /* 口令留空 = 保留原值，不被空字符串覆盖 */
+      if (i.dataset.secret === '1' && !i.value) return;
+      c.cfg[i.dataset.cf] = i.value;
+    });
+    /* 卡片副标题跟随关键字段变化，避免抽屉里改完、卡片上还是旧地址 */
+    if (c.id === 'wecom') c.desc = 'webhook · 运维告警群';
+    if (c.id === 'mail') c.desc = `${(c.cfg.to || '').split(/[\n,]/)[0].trim() || '—'} · ${(c.cfg.to || '').split(/[\n,]/).filter(Boolean).length} 人`;
+    if (c.id === 'syslog') c.desc = `${(c.cfg.proto || 'udp').toLowerCase()}://${c.cfg.host}:${c.cfg.port} · ${c.cfg.fmt}`;
+    if (c.id === 'hook') c.desc = c.cfg.url;
+    w.remove();
+    renderAlarmBody($('#view'));
+    addAudit('修改报警通道参数', `${c.name} · ${c.desc}`);
+    toast(`${c.name} 参数已保存`);
+  });
+  $('[data-cf-test]', w).addEventListener('click', () => {
+    toast(c.on ? `测试消息已发送至 ${c.name}` : `${c.name} 已停用，请先启用再测试`);
+  });
+  $$('[data-pw]', w).forEach(b => b.addEventListener('click', e => {
+    e.preventDefault();
+    const i = $(`[data-cf="${b.dataset.pw}"]`, w);
+    const on = i.type === 'password';
+    i.type = on ? 'text' : 'password';
+    b.innerHTML = on ? ICO.eyeOff : ICO.eye;
+  }));
+}
+
+/* ---- 报警 ---- */
+VIEWS.alarms = () => `<div class="pad">
+  <div class="tabs" id="aTabs">
+    <button data-t="ch" class="${aTab === 'ch' ? 'on' : ''}">通道<span class="n">${DB.channels.filter(c => c.on).length}/4</span></button>
+    <button data-t="rule" class="${aTab === 'rule' ? 'on' : ''}">触发规则<span class="n">${DB.rules.filter(r => r.on).length}/${DB.rules.length}</span></button>
+    <button data-t="policy" class="${aTab === 'policy' ? 'on' : ''}">下发设置</button>
+  </div>
+  <div id="aBody"></div>
+</div>`;
+
+function renderAlarmBody(root) {
+  const box = $('#aBody', root);
+  if (!box) return;
+  if (aTab === 'ch') {
+    box.innerHTML = `
+      <div class="ch-grid">
+        ${DB.channels.map(c => `<div class="ch" data-cfg="${c.id}" role="button" tabindex="0">
+          <div class="ic" style="background:linear-gradient(158deg, ${c.c1}, ${c.c2})">${CH_ICON[c.id]}</div>
+          <div class="info">
+            <div class="nm">${esc(c.name)} ${c.on
+              ? '<span class="badge b-green" style="font-size:9.4px;padding:1.5px 5px">已连接</span>'
+              : '<span class="badge b-gray" style="font-size:9.4px;padding:1.5px 5px">未启用</span>'}</div>
+            <div class="dt">${['syslog','hook'].includes(c.id) ? `<code>${esc(c.desc)}</code>` : esc(c.desc)}</div>
+          </div>
+          <div class="ch-acts">
+            <button class="switch" aria-checked="${c.on}" data-ch="${c.id}" aria-label="启用或停用"></button>
+            <span class="ch-set">参数 ${ICO.chev}</span>
+          </div>
+        </div>`).join('')}
+      </div>
+      <div class="note info" style="margin-top:12px">${ICO.info}<span>点击通道卡片可编辑该通道的地址、认证与重试参数。通道停用后不再接收任何级别告警，P1 建议至少保留两个通道，避免单点失效。</span></div>`;
+  } else if (aTab === 'rule') {
+    box.innerHTML = `
+      <div style="border-top:1px solid var(--line-soft)">
+        ${DB.rules.map((r, i) => `<div class="rule">
+          <div class="no">R-${String(i + 1).padStart(2, '0')}</div>
+          <div class="txt">
+            <div class="cond">${esc(r.cond)}</div>
+            <div class="to">下发 → ${esc(r.to)}</div>
+          </div>
+          <div><span class="lv ${r.lv.toLowerCase()}">${r.lv}</span></div>
+          <div style="display:flex;justify-content:flex-end">
+            <button class="switch" aria-checked="${r.on}" data-r="${i}"></button>
+          </div>
+        </div>`).join('')}
+      </div>`;
+  } else {
+    box.innerHTML = `
+      <div class="form-row">
+        <div class="field" style="width:146px"><label>聚合窗口</label>
+          <select class="ipt"><option>5 分钟</option><option selected>10 分钟</option><option>30 分钟</option></select></div>
+        <div class="field" style="width:146px"><label>重复告警间隔</label>
+          <select class="ipt"><option>30 分钟</option><option selected>1 小时</option><option>4 小时</option></select></div>
+        <div class="field" style="width:166px"><label>值班人</label>
+          <select class="ipt"><option>当前值班 · 李维</option><option>备份值班 · 陈宇</option></select></div>
+        <div class="field" style="width:146px"><label>每日摘要</label>
+          <select class="ipt"><option selected>09:00 发送</option><option>不发送</option></select></div>
+      </div>
+      <div style="border-top:1px solid var(--line-soft);padding-top:13px;display:flex;flex-direction:column;gap:12px">
+        ${[
+          ['仅下发 P1 到短信', '避免低优先级告警打扰值班手机', true],
+          ['非工作时段提升一级', '22:00–08:00 期间 P2 按 P1 处理', true],
+          ['告警恢复时发送通知', '服务恢复后补一条已恢复消息', true],
+          ['合并同一客户端的重复告警', '同源同因在聚合窗口内只发一条', true]
+        ].map(([t, d, on]) => `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:16px">
+            <div>
+              <div style="font-size:12.2px;font-weight:560">${esc(t)}</div>
+              <div class="hint" style="margin-top:1px">${esc(d)}</div>
+            </div>
+            <button class="switch" aria-checked="${on}"></button>
+          </div>`).join('')}
+      </div>
+      <div style="display:flex;gap:8px;margin-top:18px">
+        <button class="btn btn-primary btn-sm" data-act="save">保存设置</button>
+        <button class="btn btn-sm" data-act="test">发送测试告警</button>
+        <span class="hint" style="margin-left:auto;align-self:center">变更会记入审计日志</span>
+      </div>`;
+  }
+  bindSwitches(box);
+  $$('[data-cfg]', box).forEach(card => {
+    const open = () => openChannelDrawer(DB.channels.find(x => x.id === card.dataset.cfg));
+    card.addEventListener('click', e => {
+      if (e.target.closest('.switch')) return;   // 开关单独处理，不跳配置
+      open();
+    });
+    card.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    });
+  });
+  $$('[data-ch]', box).forEach(s => s.addEventListener('click', e => {
+    e.stopPropagation();
+    const c = DB.channels.find(x => x.id === s.dataset.ch);
+    c.on = !c.on; renderAlarmBody(root);
+    toast(`${c.name} 已${c.on ? '启用' : '停用'}`);
+  }));
+  $$('[data-r]', box).forEach(s => s.addEventListener('click', () => {
+    const r = DB.rules[+s.dataset.r];
+    r.on = !r.on; renderAlarmBody(root);
+    toast(`R-${String(+s.dataset.r + 1).padStart(2, '0')} 已${r.on ? '启用' : '停用'}`);
+  }));
+}
+
+/* ---- 审计 ---- */
+VIEWS.audit = () => `<div class="pad">
+  <div class="toolbar">
+    <div class="search">${ICO.search}<input id="aSearch" placeholder="操作人 / 动作 / 对象" /></div>
+    <div class="grow"></div>
+    <button class="btn btn-sm" data-act="aexport">${ICO.dl}导出</button>
+  </div>
+  <div class="tbl-scroll" id="aTable"></div>
+</div>`;
+
+/* 审计动作分类：登录类用蓝色，失败用红色，其余中性 */
+function auditKind(act) {
+  if (/登录失败|验证失败/.test(act)) return ['b-red', '异常'];
+  if (/登录|退出/.test(act)) return ['b-blue', '登录'];
+  if (/吊销|锁定|覆盖/.test(act)) return ['b-orange', '变更'];
+  return null;
+}
+
+function renderAuditTable(root, q = '') {
+  const box = $('#aTable', root);
+  if (!box) return;
+  const rows = DB.audit.filter(a => !q || a.who.toLowerCase().includes(q) || a.act.toLowerCase().includes(q) || a.tgt.toLowerCase().includes(q));
+  box.innerHTML = rows.length ? `<table>
+    <thead><tr><th class="nowrap" style="width:84px">时间</th><th>操作人</th><th>动作</th><th>对象</th><th class="nowrap">来源 IP</th></tr></thead>
+    <tbody>${rows.map(a => `<tr>
+      <td class="mono-s nowrap">${esc(a.t)}</td>
+      <td class="nowrap">${a.who === 'system'
+        ? '<span class="badge b-purple">系统</span>'
+        : `<span class="mono-s" style="font-size:10.8px">${esc(a.who)}</span>`}</td>
+      <td class="nowrap">${(() => {
+        const k = auditKind(a.act);
+        return k ? `${esc(a.act)} <span class="badge ${k[0]}" style="font-size:9px;padding:1px 4px;margin-left:3px">${k[1]}</span>` : esc(a.act);
+      })()}</td>
+      <td class="muted" style="font-size:11.4px">${esc(a.tgt)}</td>
+      <td class="mono-s muted nowrap" style="font-size:10.6px">${esc(a.ip)}</td>
+    </tr>`).join('')}</tbody></table>` : `<div class="empty">没有匹配的记录</div>`;
+}
+
+/* ================================================================
+   抽屉 / 弹层
+================================================================ */
+function closeTop() {
+  const n = document.querySelectorAll('.drawer-wrap, .modal-wrap');
+  if (n.length) { n[n.length - 1].remove(); return true; }
+  return false;
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeTop(); });
+
+function openDrawer(html) {
+  const w = el('div', 'drawer-wrap');
+  w.innerHTML = `<div class="drawer">${html}</div>`;
+  document.body.appendChild(w);
+  w.addEventListener('click', e => { if (e.target === w) w.remove(); });
+  return w;
+}
+function openModal(html) {
+  const w = el('div', 'modal-wrap');
+  w.innerHTML = `<div class="modal">${html}</div>`;
+  document.body.appendChild(w);
+  w.addEventListener('click', e => { if (e.target === w) w.remove(); });
+  return w;
+}
+
+/* ---- 密钥详情 ---- */
+function openKeyDrawer(k) {
+  const w = openDrawer(`
+    <div class="drawer-head">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
+        <span style="font-size:13.6px;font-weight:640">${esc(k.comment)}</span>
+        ${k.locked ? '<span class="badge b-orange">已锁定</span>' : '<span class="badge b-green">已加载</span>'}
+      </div>
+      <span class="fp" data-copy="${esc(k.fp)}">${esc(k.fp)}</span>
+      <div class="muted" style="font-size:10.2px;margin-top:3px">点击复制指纹</div>
+    </div>
+    <div class="drawer-body">
+      <div class="sec-t" style="margin-top:0">公钥</div>
+      <div class="cb">${esc(k.type)} ${esc(k.pub)}
+${esc(k.comment)}</div>
+
+      <div class="dl" style="margin-top:12px">
+        <div>指纹</div><div class="mono-s" style="word-break:break-all">${esc(k.fp)}</div>
+        <div>类型</div><div><span class="chip">${esc(k.type.replace('@openssh.com',''))}</span></div>
+        <div>可签名主体</div><div>任何持有效 API Key 的客户端</div>
+        <div>今日签名</div><div class="mono-s">${k.signs.toLocaleString()} 次</div>
+        <div>加载时间</div><div>${esc(k.loaded)}</div>
+        <div>锁定状态</div><div>${k.locked ? '已锁定 · agent 拒绝一切签名' : '未锁定'}</div>
+      </div>
+
+      <div class="note info">${ICO.info}<span>私钥只在 agent 进程内存中使用，<b>无任何接口返回明文</b>，控制台与管理员都读不到。需要搬迁时只能整库导出<b>加密备份包</b>，或在新 agent 重新生成后由客户端改用新指纹。</span></div>
+
+      <div style="display:flex;gap:7px;margin-top:14px">
+        <button class="btn btn-sm" data-dl-lock>${k.locked ? '解锁密钥' : '锁定密钥'}</button>
+        <div class="grow"></div>
+        <button class="btn btn-sm btn-danger" data-dl-unload>从 agent 卸载</button>
+      </div>
+    </div>`);
+
+  $('[data-dl-lock]', w).addEventListener('click', () => {
+    k.locked = !k.locked; w.remove(); renderKeyTable($('#view'));
+    toast(k.locked ? '密钥已锁定' : '密钥已解锁');
+  });
+  $('[data-dl-unload]', w).addEventListener('click', () => {
+    k.status = 'disabled'; w.remove(); renderKeyTable($('#view'));
+    toast('已从 agent 卸载，关联客户端将无法再用此密钥签名');
+  });
+}
+
+/* ---- 客户端详情 ---- */
+function openClientDrawer(c) {
+  const w = openDrawer(`
+    <div class="drawer-head">
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:3px">
+        <span style="font-size:13.6px;font-weight:640">${esc(c.name)}</span>
+        <span class="badge ${CSTAT[c.status][0]}">${CSTAT[c.status][1]}</span>
+      </div>
+      <span class="fp" data-copy="${esc(c.id)}">${esc(c.id)}</span>
+    </div>
+    <div class="drawer-body">
+      <div class="dl" style="margin-top:0">
+        <div>环境</div><div><span class="chip env${ENVC[c.env] || ''}">${esc(c.env)}</span></div>
+        <div>用途</div><div>仅签名鉴权（无其他接口权限）</div>
+        <div>来源白名单</div><div class="mono-s">${c.ips.map(esc).join('<br>')}</div>
+        <div>创建</div><div>${esc(c.created)}</div>
+        <div>有效期</div><div>${c.expire
+          ? `${esc(c.expire)}<span class="muted" style="font-size:10.6px;margin-left:6px">${daysLeft(c.expire) > 0 ? '剩 ' + daysLeft(c.expire) + ' 天' : '已过期'}</span>`
+          : '<span class="badge b-blue">不过期</span><span class="muted" style="font-size:10.6px;margin-left:6px">无固定到期日</span>'}</div>
+        <div>最近使用</div><div>${esc(c.last)}</div>
+        <div>累计签名</div><div class="mono-s">${esc(c.signs)} 次</div>
+      </div>
+
+      <div class="sec-t">携带方式</div>
+      <div class="cb">curl https://agent.internal:9022/sign \\
+  -H "Authorization: Bearer ${esc(c.id)}" \\
+  -d '{"key":"SHA256:…","data":"…"}'
+# 校验通过即可对任意已加载密钥签名</div>
+
+      <div class="note info">${ICO.info}<span>这把 Key <b>只能用来签名</b>：它不放宽也不收窄可用的密钥，请求里指定哪把指纹就签哪把，前提是该密钥未被锁定或卸载。列密钥、增删密钥等操作只走控制台，不通过 Key 暴露。</span></div>
+      ${c.expire ? '' : `<div class="note warn">${ICO.warn}<span>这是一把<b>不过期</b>的 Key，不具备自动失效机制。请配合来源白名单使用，并在接入方下线时主动停用或吊销。</span></div>`}
+
+      <div style="display:flex;gap:7px;margin-top:14px">
+        <button class="btn btn-sm" data-exp>修改有效期</button>
+        <button class="btn btn-sm" data-rotate>轮换 Key</button>
+        <div class="grow"></div>
+        <button class="btn btn-sm btn-danger" data-revoke>吊销</button>
+      </div>
+    </div>`);
+
+  $('[data-exp]', w).addEventListener('click', () => { openExpireEditor(c, w); });
+  $('[data-rotate]', w).addEventListener('click', () => {
+    const r = () => Math.random().toString(16).slice(2, 10);
+    w.remove(); c.last = '刚刚轮换';
+    addAudit('轮换客户端 API Key', `${c.id} · ${c.name}`);
+    touchSession(); refreshClients();
+    showSecret(c.id, `sk_${r()}${r()}${r()}`, c.name, c.env, true);
+  });
+  $('[data-revoke]', w).addEventListener('click', () => {
+    c.status = 'revoked'; c.last = '已吊销'; w.remove();
+    addAudit('吊销客户端 API Key', `${c.id} · ${c.name}`);
+    touchSession(); refreshClients();
+    toast(`${c.name} 的 API Key 已吊销，调用立即失效`);
+  });
+}
+
+/* ---- 修改有效期（含改为不过期 / 重新设定期限） ---- */
+function openExpireEditor(c, parentDrawer) {
+  const cur = c.expire ? `当前：${c.expire}（剩 ${Math.max(daysLeft(c.expire), 0)} 天）` : '当前：不过期';
+  const w = openModal(`
+    <h3>修改有效期</h3>
+    <p class="sub">${esc(c.name)} · <span class="fp">${esc(c.id)}</span><br><span style="color:#8b8b90">${esc(cur)}</span></p>
+
+    <div class="seg" id="eSeg" style="align-self:flex-start;display:inline-flex;margin-bottom:10px">
+      <button data-d="30">30 天</button>
+      <button data-d="90">90 天</button>
+      <button data-d="180" class="${c.expire && daysLeft(c.expire) === 180 ? 'on' : ''}">180 天</button>
+      <button data-d="365">365 天</button>
+      <button data-d="0" class="${c.expire ? '' : 'on'}">不过期</button>
+    </div>
+
+    <div class="field" style="margin-top:4px">
+      <label>或指定到期日</label>
+      <input class="ipt" id="eDate" type="date" value="${c.expire || ''}" style="width:180px" />
+      <div class="hint" style="margin-top:5px">留空并选择「不过期」即可取消到期限制。</div>
+    </div>
+
+    <div class="note warn" id="eWarn" style="display:none">${ICO.warn}<span><b>改为不过期后，这把 Key 将不再自动失效。</b>泄露时只能靠吊销止血，建议同时收紧来源白名单并开启异常调用告警。</span></div>
+
+    <div class="foot">
+      <button class="btn btn-sm" data-x>取消</button>
+      <button class="btn btn-sm btn-blue" data-ok>保存</button>
+    </div>`);
+
+  const dateInp = $('#eDate', w);
+  const warn = $('#eWarn', w);
+  warn.style.display = c.expire ? 'none' : '';
+
+  $$('#eSeg button', w).forEach(b => b.addEventListener('click', () => {
+    $$('#eSeg button', w).forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    const d = +b.dataset.d;
+    dateInp.value = d ? new Date(Date.now() + d * 864e5).toISOString().slice(0, 10) : '';
+    warn.style.display = d ? 'none' : '';
+  }));
+  dateInp.addEventListener('input', () => {
+    if (dateInp.value) { $$('#eSeg button', w).forEach(x => x.classList.remove('on')); warn.style.display = 'none'; }
+    else warn.style.display = '';
+  });
+
+  $('[data-x]', w).addEventListener('click', () => w.remove());
+  $('[data-ok]', w).addEventListener('click', () => {
+    const nd = dateInp.value || null;
+    if (nd && new Date(nd) < new Date(new Date().toISOString().slice(0, 10))) { toast('到期日不能早于今天'); return; }
+    c.expire = nd;
+    w.remove();
+    if (parentDrawer) parentDrawer.remove();
+    refreshClients();
+    toast(nd ? `${c.name} 的有效期已改为 ${nd}` : `${c.name} 已设为不过期`);
+  });
+}
+
+/* ---- 签发客户端 Key ---- */
+function openIssueKey() {
+  const w = openModal(`
+    <h3>签发客户端 API Key</h3>
+    <p class="sub">一把 Key 对应一个接入方，只用于签名鉴权，不涉及接口权限或可用密钥范围。</p>
+
+    <div class="form-row">
+      <div class="field" style="flex:1;min-width:186px"><label>客户端名称</label>
+        <input class="ipt" id="nName" placeholder="例如：GitLab 签名服务" /></div>
+      <div class="field" style="width:100px"><label>环境</label>
+        <select class="ipt" id="nEnv"><option>生产</option><option>预发</option><option>开发</option></select></div>
+    </div>
+
+    <div class="field" style="margin-bottom:13px">
+      <label>有效期</label>
+      <div class="seg" id="nExpSeg" style="align-self:flex-start">
+        <button data-d="90">90 天</button>
+        <button data-d="180" class="on">180 天</button>
+        <button data-d="365">365 天</button>
+        <button data-d="0">不过期</button>
+      </div>
+      <div class="hint" id="nExpHint" style="margin-top:5px">到期后该 Key 立即失效，需重新签发。</div>
+    </div>
+
+    <div class="field">
+      <label>来源 IP / CIDR 白名单</label>
+      <input class="ipt" id="nIps" value="10.24.0.0/16" style="font-family:ui-monospace,Menlo,monospace;font-size:11.2px" />
+    </div>
+
+    <div class="note info" style="margin-top:12px">${ICO.info}<span>校验通过后，这把 Key 可以对 agent 中<b>任意一把未锁定</b>的密钥发起签名；列密钥、增删密钥、锁定密钥都只在控制台操作，不通过 Key 暴露。请求时放在 <code>Authorization: Bearer &lt;key&gt;</code> 头里。</span></div>
+
+    <div class="foot">
+      <button class="btn btn-sm" data-x>取消</button>
+      <button class="btn btn-sm btn-blue" data-ok>签发 Key</button>
+    </div>`);
+
+  $('[data-x]', w).addEventListener('click', () => w.remove());
+
+  let expDays = 180;
+  $$('#nExpSeg button', w).forEach(b => b.addEventListener('click', () => {
+    $$('#nExpSeg button', w).forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    expDays = +b.dataset.d;
+    $('#nExpHint', w).innerHTML = expDays
+      ? `到期后该 Key 立即失效，需重新签发。预计到期：<b>${new Date(Date.now() + expDays * 864e5).toISOString().slice(0, 10)}</b>`
+      : '<b style="color:#b77320">该 Key 永不自动失效</b>，只能手动停用或吊销。建议同时收紧来源白名单。';
+  }));
+
+  $('[data-ok]', w).addEventListener('click', () => {
+    const name = ($('#nName', w).value || '未命名客户端').trim();
+    const env = $('#nEnv', w).value;
+    const ips = ($('#nIps', w).value || '').split(',').map(s => s.trim()).filter(Boolean);
+    const r = () => Math.random().toString(16).slice(2, 10);
+    const id = `cg_${env === '生产' ? 'live' : env === '预发' ? 'stg' : 'dev'}_${r()}`;
+    DB.clients.unshift({
+      id, name, sub: '刚签发 · 仅签名鉴权', env,
+      ips: ips.length ? ips : ['0.0.0.0/0'], status: 'active',
+      created: new Date().toISOString().slice(0, 10), last: '尚未使用', signs: '0',
+      expire: expDays ? new Date(Date.now() + expDays * 864e5).toISOString().slice(0, 10) : null
+    });
+    w.remove();
+    $('#view').innerHTML = VIEWS.clients();
+    bindView('clients', $('#view'));
+    showSecret(id, `sk_${r()}${r()}${r()}`, name, env, false);
+  });
+}
+
+function showSecret(id, secret, name, env, rotating) {
+  const host = env === '生产' ? 'agent.internal:9022' : 'agent-stg.internal:9022';
+  const cmd = `curl https://${host}/sign \\
+  -H "Authorization: Bearer ${secret}" \\
+  -d '{"key":"SHA256:<fp>","data":"<base64>"}'`;
+  const w = openModal(`
+    <h3>${rotating ? 'API Key 已轮换' : 'API Key 已签发'}</h3>
+    <p class="sub">${esc(name)} · <span class="fp">${esc(id)}</span></p>
+
+    <div class="keybox">
+      <div class="val">${esc(secret)}</div>
+      <button class="btn btn-sm" data-copy="${esc(secret)}">复制</button>
+    </div>
+
+    <div class="note warn">${ICO.warn}<span>完整 Key 仅展示这一次，服务端只保存 SHA-256 摘要与末 4 位。丢失只能轮换，无法找回。</span></div>
+
+    <div class="sec-t">在客户端调用签名接口</div>
+    <div class="cb">${esc(cmd)}</div>
+    <div style="display:flex;gap:7px;margin-top:8px">
+      <button class="btn btn-sm" data-copy="${esc(cmd)}">复制接入命令</button>
+    </div>
+    <div class="hint" style="margin-top:7px">Key 放在标准的 <span class="chip">Authorization: Bearer</span> 请求头里，不要塞进 URL 或 body —— 网关与访问日志通常不记录该头，也更不容易被误写入日志。</div>
+
+    <div class="foot"><button class="btn btn-sm btn-primary" data-x>我已保存</button></div>`);
+  $('[data-x]', w).addEventListener('click', () => w.remove());
+}
+
+/* ---- 生成密钥 / 密钥库备份恢复 ---- */
+function openGenKey() {
+  const w = openModal(`
+    <h3>在 agent 内生成密钥</h3>
+    <p class="sub">私钥直接生成并保存在服务端 agent，全程不经网络传输。</p>
+    <div class="form-row">
+      <div class="field" style="width:196px"><label>算法</label>
+        <select class="ipt" id="gAlg">
+          <option value="ssh-ed25519">ssh-ed25519（推荐）</option>
+          <option value="ecdsa-sha2-nistp256">ecdsa-sha2-nistp256</option>
+          <option value="ssh-rsa">ssh-rsa 4096</option>
+        </select></div>
+      <div class="field" style="width:106px"><label>有效期</label>
+        <select class="ipt"><option>90 天</option><option selected>180 天</option><option>永久</option></select></div>
+    </div>
+    <div class="field" style="margin-bottom:12px"><label>公钥注释</label>
+      <input class="ipt" id="gComment" value="deploy@ssh-agent" style="font-family:ui-monospace,Menlo,monospace;font-size:11.2px" /></div>
+    <div class="note info" style="margin-top:0">${ICO.info}<span>生成的密钥加载进 agent 后，<b>任何持有效 API Key 的客户端都能用它签名</b>，无需额外授权给某个客户端。</span></div>
+    <div class="foot">
+      <button class="btn btn-sm" data-x>取消</button>
+      <button class="btn btn-sm btn-blue" data-ok>生成并加载</button>
+    </div>`);
+
+  $('[data-x]', w).addEventListener('click', () => w.remove());
+  $('[data-ok]', w).addEventListener('click', () => {
+    const comment = ($('#gComment', w).value || 'generated@ssh-agent').trim();
+    const type = $('#gAlg', w).value;
+    const b64 = n => Array.from({ length: n }, () => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'[Math.floor(Math.random() * 64)]).join('');
+    DB.keys.unshift({
+      fp: 'SHA256:' + b64(43), type, comment,
+      signs: 0,
+      loaded: new Date().toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).replace(/\//g, '-'),
+      status: 'active', locked: false, pub: 'AAAAC3NzaC1lZDI1NTE5AAAAI' + b64(43)
+    });
+    w.remove();
+    renderKeyTable($('#view'));
+    toast('密钥已生成并加载到 agent');
+  });
+}
+
+/* ---- 密钥库整包备份 / 恢复（全程加密） ---- */
+function openBackupKeyStore() {
+  const active = DB.keys.filter(k => k.status === 'active').length;
+  const w = openModal(`
+    <h3>备份密钥库</h3>
+    <p class="sub">导出 agent 托管的<b>全部 ${DB.keys.length} 把密钥</b>为一个加密包（含私钥）。这是私钥唯一可以离开 agent 进程的路径，且只以密文形式存在。</p>
+
+    <div class="dl" style="margin-top:12px">
+      <div>导出范围</div><div>全部密钥 · ${DB.keys.length} 把（已加载 ${active} · 锁定 ${DB.keys.filter(k => k.locked).length} · 已卸载 ${DB.keys.filter(k => k.status === 'disabled').length}）</div>
+      <div>封装格式</div><div class="mono-s">age / OpenSSH 兼容 · scrypt KDF + AES-256-GCM</div>
+      <div>文件名</div><div class="mono-s">ssh-agent-keystore-20261203.enc</div>
+    </div>
+
+    <div class="note warn" style="margin-bottom:13px">${ICO.warn}<span>加密包持有者配合口令即可解出<b>全部私钥</b>。请把备份包与口令分开存放，并为备份动作单独开启审计。</span></div>
+
+    <div class="form-row" style="margin-bottom:0">
+      <div class="field" style="flex:1"><label>设置加密口令（至少 16 位）</label><input class="ipt" id="bPass" type="password" placeholder="用于 AES-256-GCM 密钥派生" /></div>
+      <div class="field" style="flex:1"><label>再次输入</label><input class="ipt" id="bPass2" type="password" placeholder="确认口令" /></div>
+    </div>
+    <div class="field" style="margin-top:10px"><label>备份说明（写入包内元数据）</label>
+      <input class="ipt" id="bNote" placeholder="例如：迁移到 agent-02 前的一次性备份" /></div>
+
+    <div class="foot">
+      <button class="btn btn-sm" data-x>取消</button>
+      <button class="btn btn-sm btn-blue" data-ok>导出加密包</button>
+    </div>`);
+
+  $('[data-x]', w).addEventListener('click', () => w.remove());
+  $('[data-ok]', w).addEventListener('click', () => {
+    const p1 = $('#bPass', w).value, p2 = $('#bPass2', w).value;
+    if (p1.length < 16) { toast('口令至少 16 位'); return; }
+    if (p1 !== p2) { toast('两次输入的口令不一致'); return; }
+    const note = ($('#bNote', w).value || '未填写').trim();
+    w.remove();
+    toast(`已导出加密包 · ${DB.keys.length} 把密钥 · 说明「${note}」`);
+  });
+}
+
+function openRestoreKeyStore() {
+  const w = openModal(`
+    <h3>从加密包恢复密钥库</h3>
+    <p class="sub">导入的是<b>整库加密备份</b>，不是单把私钥。恢复后 agent 托管的密钥集合会与备份包一致。</p>
+
+    <div class="field" style="margin-bottom:12px">
+      <label>选择加密包</label>
+      <div style="display:flex;gap:8px;align-items:center">
+        <input class="ipt" id="rFile" value="ssh-agent-keystore-20261203.enc" readonly style="flex:1;font-family:ui-monospace,Menlo,monospace;font-size:11.2px" />
+        <button class="btn btn-sm" data-pick>选择文件…</button>
+      </div>
+      <div class="hint" style="margin-top:5px">仅接受 .enc 加密包；明文私钥、PEM、OpenSSH 私钥文件一律拒收。</div>
+    </div>
+
+    <div class="form-row" style="margin-bottom:12px">
+      <div class="field" style="flex:1"><label>解密口令</label><input class="ipt" id="rPass" type="password" placeholder="备份时设置的口令" /></div>
+      <div class="field" style="width:190px"><label>恢复方式</label>
+        <select class="ipt" id="rMode"><option>覆盖现有密钥库</option><option>合并（保留现有）</option></select></div>
+    </div>
+
+    <div class="note warn">${ICO.warn}<span>覆盖模式会先卸载当前全部密钥，恢复过程中签名请求将全部失败。请在维护窗口内执行，并确认客户端已知悉。</span></div>
+
+    <div class="foot">
+      <button class="btn btn-sm" data-x>取消</button>
+      <button class="btn btn-sm btn-blue" data-ok>解密并恢复</button>
+    </div>`);
+
+  $('[data-x]', w).addEventListener('click', () => w.remove());
+  $('[data-pick]', w).addEventListener('click', () => toast('演示环境：已选中备份目录中的加密包'));
+  $('[data-ok]', w).addEventListener('click', () => {
+    if (!$('#rPass', w).value) { toast('请输入解密口令'); return; }
+    const mode = $('#rMode', w).value;
+    w.remove();
+    renderKeyTable($('#view'));
+    toast(mode === '覆盖现有密钥库' ? '密钥库已按加密包覆盖恢复' : '已合并加密包中的密钥');
+  });
+}
+
+/* ================================================================
+   事件
+================================================================ */
+document.addEventListener('click', e => {
+  const cp = e.target.closest('[data-copy]');
+  if (cp) { copy(cp.dataset.copy); return; }
+
+  if (e.target.closest('#who')) { toggleWhoMenu(e); return; }
+  if (e.target.closest('#moreBtn')) { e.stopPropagation(); toggleMoreMenu(); return; }
+
+  if (e.target.closest('#navMenu')) return;   // 「更多」菜单内部点击自行处理
+  const gj = e.target.closest('[data-go]');
+  if (gj) { go(gj.dataset.go); return; }
+
+  const lk = e.target.closest('[data-lock]');
+  if (lk) {
+    const k = DB.keys.find(x => x.fp === lk.dataset.lock);
+    k.locked = !k.locked;
+    addAudit(k.locked ? '锁定密钥' : '解锁密钥', `${k.fp.slice(0, 22)}… · ${k.comment}`);
+    renderKeyTable($('#view'));
+    toast(k.locked ? `${k.comment} 已锁定，签名请求将被拒绝` : `${k.comment} 已解锁`);
+    return;
+  }
+  const kd = e.target.closest('[data-detail]');
+  if (kd) { openKeyDrawer(DB.keys.find(x => x.fp === kd.dataset.detail)); return; }
+
+  const tg = e.target.closest('[data-toggle]');
+  if (tg) {
+    e.stopPropagation();
+    const c = DB.clients.find(x => x.id === tg.dataset.toggle);
+    c.status = c.status === 'active' ? 'disabled' : 'active';
+    addAudit(c.status === 'active' ? '启用客户端' : '停用客户端', `${c.id} · ${c.name}`);
+    refreshClients();
+    toast(`${c.name} 已${c.status === 'active' ? '启用' : '停用，新请求将被拒绝'}`);
+    return;
+  }
+  const op = e.target.closest('[data-open]');
+  if (op) { openClientDrawer(DB.clients.find(x => x.id === op.dataset.open)); return; }
+  const row = e.target.closest('tr[data-row]');
+  if (row) { openClientDrawer(DB.clients.find(x => x.id === row.dataset.row)); return; }
+
+  const lrow = e.target.closest('tr[data-i]');
+  if (lrow) {
+    const root = $('#view');
+    lSel = +lrow.dataset.i;
+    renderLogTable(root);
+    renderLogDetail(root, lSel);
+    // 窄屏下右栏被隐藏，改为抽屉呈现详情，否则点击没有任何反馈
+    if (isNarrow()) openLogDrawer(DB.logs[lSel]);
+    return;
+  }
+  const lc = e.target.closest('[data-log-client]');
+  if (lc) {
+    lQuery = lc.dataset.logClient; lFilter = 'all'; lSel = null;
+    go('logs');
+    setTimeout(() => {
+      const inp = $('#lSearch');
+      if (inp) inp.value = lc.dataset.logClient;
+      renderLogTable($('#view'));
+    }, 40);
+    return;
+  }
+
+  const act = e.target.closest('[data-act]');
+  if (act) handleAction(act.dataset.act);
+});
+
+function handleAction(a) {
+  const root = $('#view');
+  switch (a) {
+    case 'gen': openGenKey(); break;
+    case 'backup': openBackupKeyStore(); break;
+    case 'restore': openRestoreKeyStore(); break;
+    case 'issue': openIssueKey(); break;
+    case 'export': addAudit('导出签名日志', `${lRangeLabel()} · CSV`); toast('已导出当前筛选结果（CSV）'); break;
+    case 'aexport': addAudit('导出审计日志', 'CSV'); toast('审计日志已导出（CSV）'); break;
+    case 'ignore': toast('已加入已知问题，同类告警将合并'); break;
+    case 'save': addAudit('修改报警端设置', `${DB.channels.filter(c => c.on).length} 个通道启用`); toast('报警端设置已保存，1 分钟内生效'); break;
+    case 'test': toast(`测试告警已发送至 ${DB.channels.filter(c => c.on).length} 个已启用通道`); break;
+  }
+}
+function lRangeLabel() { return ($('#lRange') && $('#lRange').value) || '今日'; }
+
+/* ================================================================
+   渲染与挂载
+================================================================ */
+function bindView(id, v) {
+  switch (id) {
+    case 'keys':
+      renderKeyTable(v);
+      $('#kSearch', v).addEventListener('input', e => { kQuery = e.target.value.trim(); renderKeyTable(v); });
+      $$('#kSeg button', v).forEach(b => b.addEventListener('click', () => {
+        $$('#kSeg button', v).forEach(x => x.classList.remove('on'));
+        b.classList.add('on'); kFilter = b.dataset.f; renderKeyTable(v);
+      }));
+      break;
+    case 'clients':
+      renderClientTable(v);
+      $('#cSearch', v).addEventListener('input', e => { cQuery = e.target.value.trim(); renderClientTable(v); });
+      $$('#cSeg button', v).forEach(b => b.addEventListener('click', () => {
+        $$('#cSeg button', v).forEach(x => x.classList.remove('on'));
+        b.classList.add('on'); cFilter = b.dataset.f; renderClientTable(v);
+      }));
+      break;
+    case 'logs':
+      renderLogTable(v);
+      renderLogDetail(v, lSel);
+      $('#lSearch', v).addEventListener('input', e => {
+        lQuery = e.target.value.trim(); lSel = null;
+        renderLogTable(v); renderLogDetail(v, null);
+      });
+      $$('#lSeg button', v).forEach(b => b.addEventListener('click', () => {
+        $$('#lSeg button', v).forEach(x => x.classList.remove('on'));
+        b.classList.add('on'); lFilter = b.dataset.f; lSel = null;
+        renderLogTable(v); renderLogDetail(v, null);
+      }));
+      $('#lRange', v).addEventListener('change', e => toast(`时间范围切换为「${e.target.value}」`));
+      break;
+    case 'alarms':
+      renderAlarmBody(v);
+      $$('#aTabs button', v).forEach(b => b.addEventListener('click', () => {
+        aTab = b.dataset.t;
+        $$('#aTabs button', v).forEach(x => x.classList.remove('on'));
+        b.classList.add('on');
+        renderAlarmBody(v);
+      }));
+      break;
+    case 'audit':
+      renderAuditTable(v);
+      $('#aSearch', v).addEventListener('input', e => renderAuditTable(v, e.target.value.trim().toLowerCase()));
+      break;
+  }
+}
+
+function go(id) { location.hash = id; }
+
+function route() {
+  if (!session) return;
+  const id = (location.hash || '#overview').replace('#', '');
+  const key = VIEWS[id] ? id : 'overview';
+  const v = $('#view');
+  v.scrollTop = 0;
+  v.innerHTML = VIEWS[key]();
+  setActive(key);
+  bindView(key, v);
+  if ($('#navMenu')) { $('#navMenu').remove(); $('#moreBtn').setAttribute('aria-expanded', 'false'); }
+}
+
+/* ================================================================
+   登录 / 会话
+   管理台只有一种身份：管理员。没有角色划分，登录后即可使用全部功能。
+================================================================ */
+const AUTH = {
+  users: [
+    { id: 'liwei@internal', name: '李伟', pw: 'agent-2026', av: 'linear-gradient(158deg,#4468ef,#5b7cf8)' }
+  ],
+  ROLE: '管理员'
+};
+
+const SESS_KEY = 'ssh-agent.console.session';
+const IDLE_MS = 30 * 60 * 1000;   // 30 分钟无操作自动锁定
+const MAX_FAIL = 5;
+
+let session = null;
+let loginIdKept = '';
+let failCount = 0;
+let lockUntil = 0;
+let idleTimer = null;
+
+/* ---- 会话存取 ---- */
+function saveSession() { try { sessionStorage.setItem(SESS_KEY, JSON.stringify(session)); } catch (e) {} }
+function clearStoredSession() { try { sessionStorage.removeItem(SESS_KEY); } catch (e) {} }
+function readStoredSession() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(SESS_KEY) || 'null');
+    if (!s) return null;
+    if (Date.now() - (s.seen || 0) > IDLE_MS) { clearStoredSession(); return null; }
+    return s;
+  } catch (e) { return null; }
+}
+function touchSession() {
+  if (!session) return;
+  session.seen = Date.now();
+  saveSession();
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(lockSession, IDLE_MS);
+}
+function nowT() { return new Date().toTimeString().slice(0, 8); }
+function addAudit(act, tgt) {
+  DB.audit.unshift({ t: nowT(), who: session ? session.id : 'unknown', act, tgt, ip: '10.24.3.12' });
+}
+/* 登录相关事件：失败尝试没有会话身份，单独标注来源 */
+function addAuthAudit(act, tgt, who) {
+  DB.audit.unshift({ t: nowT(), who: who || (session ? session.id : 'unknown'), act, tgt, ip: '10.24.3.12' });
+}
+
+/* ---- 登录层 ---- */
+function loginShell(inner) {
+  document.body.classList.add('auth-mode');
+  const L = $('#authLayer');
+  L.classList.remove('hide');
+  L.innerHTML = `<div class="auth-card" id="authCard">
+    <div class="auth-brand">
+      <div class="mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8.2" cy="12" r="3.4"/><path d="M11.6 12H20M17.2 12v3M19.8 12v2.2"/>
+        </svg>
+      </div>
+      <div><b>ssh-agent</b><span>服务端管理台 · 生产 · cn-sh-2</span></div>
+    </div>
+    ${inner}
+  </div>`;
+  return $('#authCard');
+}
+
+function shakeCard() {
+  const c = $('#authCard');
+  if (!c) return;
+  c.classList.remove('ashake');
+  void c.offsetWidth;
+  c.classList.add('ashake');
+}
+
+function showLogin(msg) {
+  const keepId = loginIdKept || '';
+  const locked = Date.now() < lockUntil;
+  const card = loginShell(`
+    <h1 class="auth-h">登录管理台</h1>
+    <p class="auth-sub">此控制台可对托管密钥发起签名，属于<b>高危操作入口</b>，仅限管理员登录。</p>
+
+    ${msg ? `<div class="amsg err">${ICO.warn}<span>${msg}</span></div>` : ''}
+    ${locked ? `<div class="amsg warn">${ICO.warn}<span>连续 ${MAX_FAIL} 次验证失败，已临时锁定，请 <b id="lockSec">30</b> 秒后重试。</span></div>` : ''}
+
+    <div class="afield">
+      <label>企业账号</label>
+      <div class="aipt">
+        <span class="lead">${ICO.user}</span>
+        <input id="lId" autocomplete="username" placeholder="you@internal" value="${esc(keepId)}" ${locked ? 'disabled' : ''} />
+      </div>
+    </div>
+    <div class="afield">
+      <label>密码</label>
+      <div class="aipt">
+        <span class="lead">${ICO.lock}</span>
+        <input id="lPw" type="password" autocomplete="current-password" placeholder="••••••••" ${locked ? 'disabled' : ''} />
+        <button class="eye" id="lEye" type="button" aria-label="显示密码">${ICO.eye}</button>
+      </div>
+    </div>
+
+    <button class="abtn" id="lNext" ${locked ? 'disabled' : ''}>下一步</button>
+
+    <div class="ameta">
+      <div>登录行为（含失败）会写入<b>审计日志</b><span class="split-line">·</span>会话 30 分钟无操作自动锁定</div>
+      <button class="ademo" id="lDemo">${ICO.info}填入演示账号</button>
+      <div style="margin-top:8px;line-height:1.9">
+        <span class="mono-s" style="font-size:10px;color:#55555b">liwei@internal</span> 管理员<br>
+        <span style="color:#b0b0b5">密码 agent-2026</span>
+      </div>
+    </div>
+  `);
+
+  const idInp = $('#lId', card), pwInp = $('#lPw', card), btn = $('#lNext', card);
+
+  $('#lEye', card).addEventListener('click', () => {
+    const on = pwInp.type === 'password';
+    pwInp.type = on ? 'text' : 'password';
+    $('#lEye', card).innerHTML = on ? ICO.eyeOff : ICO.eye;
+  });
+
+  $('#lDemo', card).addEventListener('click', () => {
+    idInp.value = AUTH.users[0].id; pwInp.value = AUTH.users[0].pw;
+    pwInp.focus();
+  });
+
+  const submit = () => {
+    if (Date.now() < lockUntil) return;
+    const id = idInp.value.trim();
+    const pw = pwInp.value;
+    if (!id || !pw) {
+      shakeCard();
+      idInp.style.borderColor = id ? '' : '#e3b6b1';
+      pwInp.style.borderColor = pw ? '' : '#e3b6b1';
+      return;
+    }
+    const u = AUTH.users.find(x => x.id.toLowerCase() === id.toLowerCase() && x.pw === pw);
+    if (!u) {
+      loginIdKept = id;
+      failCount++;
+      addAuthAudit('登录失败', `密码不正确 · 第 ${failCount} 次`, id);
+      if (failCount >= MAX_FAIL) {
+        lockUntil = Date.now() + 30000;
+        showLogin('账号或密码不正确。已连续失败 5 次，临时锁定 30 秒。');
+        const tk = setInterval(() => {
+          const n = Math.ceil((lockUntil - Date.now()) / 1000);
+          const s2 = $('#lockSec');
+          if (s2) s2.textContent = String(Math.max(n, 0));
+          if (n <= 0) { clearInterval(tk); failCount = 0; showLogin('可以重新登录了。'); }
+        }, 500);
+        return;
+      }
+      showLogin(`账号或密码不正确。再失败 ${MAX_FAIL - failCount} 次将临时锁定。`);
+      shakeCard();
+      return;
+    }
+    failCount = 0;
+    loginIdKept = u.id;
+    enterApp(u);
+  };
+
+  btn.addEventListener('click', submit);
+  [idInp, pwInp].forEach(i => i.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); }));
+  [idInp, pwInp].forEach(i => i.addEventListener('input', () => { i.style.borderColor = ''; }));
+  if (!locked) (idInp.value ? pwInp : idInp).focus();
+
+  if (locked) {
+    const tk = setInterval(() => {
+      const n = Math.ceil((lockUntil - Date.now()) / 1000);
+      const s2 = $('#lockSec');
+      if (s2) s2.textContent = String(Math.max(n, 0));
+      if (n <= 0) { clearInterval(tk); failCount = 0; showLogin('可以重新登录了。'); }
+    }, 500);
+  }
+}
+
+function enterApp(u) {
+  session = { id: u.id, name: u.name, av: u.av, at: Date.now(), seen: Date.now() };
+  saveSession();
+  document.body.classList.remove('auth-mode');
+  $('#authLayer').classList.add('hide');
+  $('#authLayer').innerHTML = '';
+  renderWho();
+  addAudit('登录管理台', `密码通过 · ${AUTH.ROLE}`);
+  touchSession();
+  route();
+  toast(`${u.name} 已登录`);
+}
+
+/* ---- 会话锁定（长时间无操作 / 手动重新验证） ---- */
+function lockSession(manual) {
+  if (!session || $('#lockCard')) return;
+  clearTimeout(idleTimer);
+  const s = session;
+  document.body.classList.add('auth-mode');
+  $('#authLayer').classList.remove('hide');
+  $('#authLayer').innerHTML = `<div class="auth-card" id="lockCard">
+    <div class="auth-brand">
+      <div class="mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="8.2" cy="12" r="3.4"/><path d="M11.6 12H20M17.2 12v3M19.8 12v2.2"/>
+        </svg>
+      </div>
+      <div><b>ssh-agent</b><span>服务端管理台</span></div>
+    </div>
+    <h1 class="auth-h">会话已锁定</h1>
+    <p class="auth-sub">${manual ? '已手动重新验证。' : `${IDLE_MS / 60000} 分钟无操作，已自动锁定。`}凭密码即可继续，页面状态保留。</p>
+
+    <div class="afield">
+      <label>${esc(s.name)} · ${esc(s.id)}</label>
+      <div class="aipt">
+        <span class="lead">${ICO.lock}</span>
+        <input id="kPw" type="password" placeholder="••••••••" autocomplete="current-password" />
+        <button class="eye" id="kEye" type="button" aria-label="显示密码">${ICO.eye}</button>
+      </div>
+    </div>
+
+    <button class="abtn" id="kOk">解锁</button>
+    <div class="ameta">
+      <button class="ademo" id="kOut" style="background:var(--fill);color:#55555b">退出并返回登录页</button>
+      <div style="margin-top:8px">演示环境：直接回车即可解锁</div>
+    </div>
+  </div>`;
+
+  const card = $('#lockCard');
+  const pw = $('#kPw', card);
+  $('#kEye', card).addEventListener('click', () => {
+    const on = pw.type === 'password';
+    pw.type = on ? 'text' : 'password';
+    $('#kEye', card).innerHTML = on ? ICO.eyeOff : ICO.eye;
+  });
+  const unlock = () => {
+    const u = AUTH.users.find(x => x.id === s.id);
+    if (pw.value && pw.value !== u.pw) {
+      shakeCard();
+      pw.style.borderColor = '#e3b6b1';
+      return;
+    }
+    document.body.classList.remove('auth-mode');
+    $('#authLayer').classList.add('hide');
+    $('#authLayer').innerHTML = '';
+    touchSession();
+    toast('会话已解锁');
+  };
+  $('#kOk', card).addEventListener('click', unlock);
+  pw.addEventListener('keydown', e => { if (e.key === 'Enter') unlock(); });
+  $('#kOut', card).addEventListener('click', () => logout(s.name));
+  pw.focus();
+}
+
+/* ---- 顶部当前用户 ---- */
+function renderWho() {
+  if (!session) return;
+  const av = $('#whoAv');
+  av.style.background = session.av;
+  av.textContent = session.name.slice(0, 1);
+  $('#whoNm').innerHTML = `${esc(session.name)}<small>${AUTH.ROLE}</small>`;
+}
+
+function toggleWhoMenu(e) {
+  e.stopPropagation();
+  const ex = $('#umenu');
+  if (ex) { ex.remove(); $('#who').setAttribute('aria-expanded', 'false'); return; }
+  const m = el('div', 'umenu');
+  m.id = 'umenu';
+  m.innerHTML = `
+    <div class="hd">
+      <div class="r1"><b>${esc(session.name)}</b><span class="badge b-blue">${AUTH.ROLE}</span></div>
+      <span class="id">${esc(session.id)}</span>
+    </div>
+    <button data-um="relock">${ICO.lock}重新验证身份</button>
+    <button data-um="audit">${ICO.help}查看我的操作记录</button>
+    <div class="sep"></div>
+    <button class="danger" data-um="logout">${ICO.out}退出登录</button>`;
+  $('.topbar').appendChild(m);
+  $('#who').setAttribute('aria-expanded', 'true');
+  m.addEventListener('click', ev => {
+    const b = ev.target.closest('[data-um]');
+    if (!b) return;
+    m.remove();
+    $('#who').setAttribute('aria-expanded', 'false');
+    if (b.dataset.um === 'logout') logout(session.name);
+    else if (b.dataset.um === 'relock') lockSession(true);
+    else if (b.dataset.um === 'audit') { addAudit('查看审计日志', '本人操作记录'); go('audit'); toast('已按当前会话过滤'); }
+  });
+}
+
+function logout(name) {
+  addAudit('退出登录', `会话结束 · ${AUTH.ROLE}`);
+  session = null;
+  clearStoredSession();
+  clearTimeout(idleTimer);
+  $$('.drawer-wrap, .modal-wrap, .umenu').forEach(n => n.remove());
+  $('#view').innerHTML = '';
+  showLogin(`已退出登录${name ? `（${name}）` : ''}。`);
+  toast('已安全退出');
+}
+
+/* ---- 启动 ---- */
+function authBoot() {
+  const stored = readStoredSession();
+  if (stored) {
+    session = stored;
+    document.body.classList.remove('auth-mode');
+    $('#authLayer').classList.add('hide');
+    $('#authLayer').innerHTML = '';
+    renderWho();
+    touchSession();
+    route();
+  } else {
+    showLogin();
+  }
+}
+
+document.addEventListener('pointerdown', () => { if (session && !$('#lockCard')) touchSession(); }, true);
+document.addEventListener('keydown', e => {
+  if (session && !$('#lockCard') && e.key !== 'Escape') touchSession();
+  if (e.key === 'Escape' && $('#umenu')) { $('#umenu').remove(); $('#who').setAttribute('aria-expanded', 'false'); }
+  if (e.key === 'Escape' && $('#navMenu')) { $('#navMenu').remove(); $('#moreBtn').setAttribute('aria-expanded', 'false'); }
+}, true);
+document.addEventListener('click', e => {
+  if ($('#umenu') && !e.target.closest('#umenu') && !e.target.closest('#who')) {
+    $('#umenu').remove();
+    $('#who').setAttribute('aria-expanded', 'false');
+  }
+  if ($('#navMenu') && !e.target.closest('#navMenu') && !e.target.closest('#moreBtn')) {
+    $('#navMenu').remove();
+    $('#moreBtn').setAttribute('aria-expanded', 'false');
+  }
+});
+
+window.addEventListener('hashchange', route);
+
+buildNav();
+authBoot();
+</script>
+</body>
+</html>

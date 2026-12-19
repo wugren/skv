@@ -1,0 +1,142 @@
+schema_version: 1
+rules:
+  - id: task-entry-gate
+    file: harness/rules/task-entry-gate-rules.md
+    activation: bootstrap
+    tiers: [standard, high-risk]
+    stages: []
+    triggers: []
+    path_patterns: []
+  - id: github-issue-creation
+    file: harness/rules/github-issue-creation-rules.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [comment-github-issue, create-github-issue, file-github-issue, github-issue-comment, github-issue-creation, github-issue-reply, open-github-issue, publish-github-issue, reply-github-issue, submit-github-issue]
+    path_patterns: []
+  - id: proposal-document
+    file: harness/rules/proposal-doc-rules.md
+    activation: stage
+    tiers: [standard, high-risk]
+    stages: [proposal]
+    triggers: []
+    path_patterns: []
+  - id: design-document
+    file: harness/rules/design-doc-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [design]
+    triggers: []
+    path_patterns: []
+  - id: implementation
+    file: harness/rules/implementation-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [implementation]
+    triggers: []
+    path_patterns: []
+  - id: testing-document
+    file: harness/rules/testing-doc-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [testing]
+    triggers: []
+    path_patterns: []
+  - id: test-design
+    file: harness/rules/test-design-rules.md
+    activation: stage
+    tiers: [standard, high-risk]
+    stages: [proposal]
+    triggers: []
+    path_patterns: []
+  - id: unified-test-entry
+    file: harness/rules/unified-test-entry-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [testing]
+    triggers: []
+    path_patterns: []
+  - id: acceptance-task
+    file: harness/rules/acceptance-task-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [acceptance]
+    triggers: []
+    path_patterns: []
+  - id: acceptance-review
+    file: harness/rules/acceptance-review-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [acceptance]
+    triggers: []
+    path_patterns: []
+  - id: schema-validation
+    file: harness/rules/schema-validation-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [proposal, design, implementation, testing, acceptance]
+    triggers: []
+    path_patterns: []
+  - id: quality-gate
+    file: harness/rules/quality-gate-rules.md
+    activation: stage
+    tiers: [high-risk]
+    stages: [proposal, design, implementation, testing, acceptance]
+    triggers: []
+    path_patterns: []
+  - id: task-execution
+    file: harness/rules/task-execution-rules.md
+    activation: always
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: []
+    path_patterns: []
+  - id: trigger-contract-protocol
+    file: harness/rules/triggers/contract-protocol.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [api, cli, contract, contract-protocol, event, interface, message, protocol, rpc, wire-format]
+    path_patterns: ["**/api/**", "**/cli/**", "**/proto/**", "**/protocol/**", "**/*api*", "**/*proto*"]
+  - id: trigger-data-schema
+    file: harness/rules/triggers/data-schema.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [cache-key, data, data-schema, database, migration, persistence, schema, serialization, storage]
+    path_patterns: ["**/db/**", "**/database/**", "**/migration/**", "**/migrations/**", "**/schema/**", "**/storage/**", "**/*migration*", "**/*schema*"]
+  - id: trigger-security
+    file: harness/rules/triggers/security.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [auth, authentication, authorization, encryption, identity, permission, privacy, secret, security, token]
+    path_patterns: ["**/auth/**", "**/identity/**", "**/permission/**", "**/permissions/**", "**/security/**", "**/secrets/**", "**/*auth*", "**/*permission*", "**/*secret*", "**/*token*"]
+  - id: trigger-runtime-integration
+    file: harness/rules/triggers/runtime-integration.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [background-job, concurrency, distributed, integration, lifecycle, network, retry, runtime, runtime-integration, scheduler, timeout]
+    path_patterns: ["**/integration/**", "**/runtime/**", "**/scheduler/**", "**/worker/**", "**/*integration*", "**/*runtime*", "**/*scheduler*"]
+  - id: trigger-build-config-deployment
+    file: harness/rules/triggers/build-config-deployment.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [build, build-config-deployment, config, dependency, deployment, environment, feature-flag, packaging, release]
+    path_patterns: [".github/workflows/**", "**/.github/workflows/**", "**/config/**", "**/deploy/**", "**/deployment/**", "**/scripts/**", "Cargo.toml", "Cargo.lock", "package.json", "pyproject.toml", "**/Cargo.toml", "**/Cargo.lock", "**/package.json", "**/pyproject.toml", "**/*config*", "**/*deploy*"]
+  - id: trigger-ui-workflow
+    file: harness/rules/triggers/ui-workflow.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [accessibility, frontend, localization, navigation, presentation, ui, ui-workflow, user-workflow]
+    path_patterns: ["**/frontend/**", "**/ui/**", "**/views/**", "**/web/**", "**/*component*", "**/*page*", "**/*view*"]
+  - id: trigger-harness-process
+    file: harness/rules/triggers/harness-process.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [harness, harness-process, process, rule, test-infrastructure]
+    path_patterns: ["AGENTS.md", "harness/**", "skills/**", "**/AGENTS.md"]

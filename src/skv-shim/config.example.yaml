@@ -1,0 +1,29 @@
+# 复制到仅当前用户可读写的目录并替换占位符后使用。
+# 启动命令：skv-shim --config config.yaml
+# 无 --config 时读取平台默认配置：
+#   Windows: %APPDATA%\skv-shim\config.yaml
+#   Linux: $XDG_CONFIG_HOME/skv-shim/config.yaml（未设置、为空或非绝对路径时回退 $HOME/.config/skv-shim/config.yaml）
+#   macOS: ~/Library/Application Support/skv-shim/config.yaml
+# 配置文件及所在目录须归当前用户所有：Unix 配置文件权限为 0600 或 0400，目录须为真实目录且不可被其他用户写入；
+# Windows 配置文件须归当前用户所有，不限制 DACL 主体，所在目录须为真实目录。含特殊字符的字符串请加引号。
+
+# 必填。skv-server 地址。必须使用 HTTPS；仅 localhost、127.0.0.1、::1 允许 HTTP。
+server_url: 'https://skv.example.invalid'
+
+# 必填。管理台签发或轮换返回的完整 token，直接填写字符串，不加 Bearer 前缀，不含空白或换行。
+# 占位符必须替换为有效凭据，否则启动时 auth_key 校验失败。
+auth_key: "<服务端签发的客户端授权key>"
+
+# 可选。本地 Agent 端点，省略时使用平台默认值：
+#   Windows 默认命名管道 \\.\pipe\skv-agent-<用户SID>，显式值须位于 \\.\pipe\ 下；
+#   Linux/macOS 默认位于当前用户私有运行目录中的 agent.sock，显式值须为绝对路径，父目录须已存在、归当前用户所有且不可被其他用户写入。
+# Windows 示例：
+# socket_path: '\\.\pipe\skv-agent-example'
+# Linux/macOS 示例：
+# socket_path: '/run/user/1000/skv-shim/agent.sock'
+
+# 可选。连接 skv-server 超时时间，单位毫秒，1..3600000，默认 5000。
+# connect_timeout_ms: 5000
+
+# 可选。单次请求超时时间，单位毫秒，1..3600000，默认 15000。
+# request_timeout_ms: 15000

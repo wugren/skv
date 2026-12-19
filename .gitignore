@@ -1,0 +1,16 @@
+.harness/
+/.venv/
+__pycache__/
+/src/target/
+/src/tls-wasm/pkg/
+/src/skv-server/console/wasm/
+
+# Local skv-server debug files in the caller's working directory
+config.yaml
+config.yaml.sqlite3
+config.yaml.sqlite3-*
+admin-signing.der
+.admin-signing-*.tmp
+data/vault.guard
+data/vault.lock
+data/vault.skv

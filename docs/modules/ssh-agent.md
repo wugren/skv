@@ -1,0 +1,183 @@
+# ssh-agent
+
+当前仍是一个项目级模块，涵盖远程签名方案、Rust 服务端和客户端、交互管理台及静态原型。任务包使用 `modules/ssh-agent/`。
+
+| 范围 | 当前状态 | 权威资料 |
+|---|---|---|
+| Rust 服务端 | `skv-server` 含 crate 内独立密钥库、诊断日志、客户端凭据管理、告警、只读系统概览聚合与默认注册的 Agent HTTP 接口；密钥库经管理员接口解锁后可用于托管密钥与 Agent 签名 | [包清单](../../src/skv-server/Cargo.toml) |
+| Rust 客户端 | `skv-shim` 为本地 OpenSSH Agent，读取用户配置后通过 Bearer HTTP 调用 `skv-server` 完成列举、会话绑定和登录签名；支持 Windows 命名管道与 Linux/macOS Unix socket | [包清单](../../src/skv-shim/Cargo.toml) |
+| Vault、网关、客户端 shim 与本地接入 | 服务端 HTTP 与 shim 本地接入已实现；设计基线见远程签名方案 | [设计基线](../远程签名SSH-Agent实现方案.md) |
+| 管理台 | 服务端内嵌页面，同源调用账号和管理接口。静态原型仅用于演示 | [交互页面](../../src/skv-server/console/index.html) · [静态原型](../ssh-agent-console.html) |
+
+Cargo workspace 位于 `src/`。调试和打包前请先安装 Python 3、Rust、Cargo 和本机编译环境。脚本会检查当前 Rust 工具链的 `wasm32-unknown-unknown` 目标、支持 wasm32 的 clang、llvm-ar 和匹配项目版本的 wasm-bindgen CLI。工具齐全时直接构建。缺少可自动安装的工具时，脚本会列出版本、来源和位置并询问一次。输入 `y` 或 `yes` 后才会下载、安装并继续本次构建。回车、拒绝、输入中断或无交互终端时，脚本会提示手动安装方法并以非零状态退出。授权仅限本次。
+
+Rust 目标由 rustup 安装到当前工具链。Windows x64 使用上游发布的 wasm-bindgen 和 LLVM 压缩包，校验 SHA-256 后解压到 `%LOCALAPPDATA%\ssh-agent\tools` 下的版本目录。LLVM 下载约 943 MB，已有可用的 clang 和 llvm-ar 时无需下载。其他平台通过 Cargo 安装 CLI，默认缓存位于 `~/.cache/ssh-agent/tools`，需自行准备 LLVM。删除对应版本目录即可清理缓存。脚本不会修改全局 PATH。
+
+离线或非交互构建请预先运行 `rustup target add wasm32-unknown-unknown` 和 `cargo install wasm-bindgen-cli --version 0.2.130 --locked`，并将所需工具加入 PATH。可通过 `WASM_BINDGEN`、`CC_wasm32_unknown_unknown` 和 `AR_wasm32_unknown_unknown` 指定工具路径。显式指定的工具无效时构建会停止，需修正或取消对应设置。
+
+从仓库根执行 `python scripts/package.py` 构建发布版，或加 `--debug` 构建调试版。脚本调用 `src/tls-wasm/build.py` 构建浏览器包，将同批 `secure-channel.js`、`tls.js`、`tls_bg.wasm` 从 `src/tls-wasm/pkg/` 复制到 `src/skv-server/console/wasm/` 后再编译服务端。生成和复制的资源不提交，禁止手改。单独执行 Cargo 工作区构建或测试前先执行 `python scripts/package.py --assets-only`。只构建 shim 可直接执行 `cargo build --manifest-path src/Cargo.toml --locked -p skv-shim`。两端命令行参数由 clap 解析，均支持 `--help` 与 `--version`：`skv-server --help` 列出服务端描述及 `--config <yaml-or-json-file>`、`--version` 的说明；`skv-shim --help` 列出默认启动及 `add`、`remove`、`refresh` 子命令描述，各子命令也支持 `<子命令> --help` 查看该命令与 `host`、`--config <path>` 参数说明。`skv-server --config <配置文件>` 在回环地址启动管理服务，默认端口为 `8080`。
+
+启动管理服务后访问 [本地管理台](http://127.0.0.1:8080/)，自定义端口时使用配置中的端口。固定的页面和 `/console/` 下的静态资源由 [console.rs](../../src/skv-server/src/console.rs) 编译时嵌入，更新页面后需重新构建服务。登录使用配置中的管理员账号。访问和刷新令牌仅保存在页面内存，刷新浏览器需重新登录。页面内的刷新按钮重新查询数据。退出清除当前页面会话，服务端没有注销接口。
+
+管理台提供概览、托管密钥与加密备份恢复、客户端授权、签名日志、告警通道、审计查询。不可用的服务会显示提示。签发或轮换客户端凭据后请立即保存，关闭弹窗后无法再次查看完整凭据。客户端授权列表操作列提供启用/停用、编辑（非已吊销）、详情与删除按钮；点击编辑或详情先加载最新详情，详情以居中模态框展示。编辑弹窗可修改名称、环境、有效期、权限、密钥白名单、来源白名单、设备 ID 与速率限制，保存后立即生效并使编辑前建立的会话绑定失效，凭据 token 保持不变；已吊销凭据不提供编辑。删除前弹出确认对话框，确认后永久移除该凭据记录并立即使对应客户端失效，取消不提交；删除成功后刷新列表。告警试发会实际发送通知。写入结果不确定时先刷新核对，若提示操作已生效但审计未确认，请勿重复提交。登录使用 WebCrypto 计算约定的双重摘要并验证服务端证明，缺少 `crypto.subtle` 时拒绝提交；刷新只使用登录时固定的公钥验签，失败即清空会话重新登录。托管密钥页或密钥详情、生成、删除、备份、恢复以及客户端授权“从托管密钥添加”遇到密钥库锁定或未初始化时，在页面或共享弹窗中提示输入解锁口令或设置并确认新口令，通过内层 TLS 安全通道提交，成功后重新加载当前页面数据，写操作不自动重放。口令只存在于当前表单和必要的加解密内存，关闭弹窗、切页、退出或会话失效即清空，不进入 URL、浏览器存储、日志或提示。
+
+默认项目回归包含原型静态 smoke（`dv`）。独立密钥库另外有 Rust 模块级测试与 Linux ext4 虚拟机断电恢复验证，不覆盖浏览器交互、实际 SSH 联通性或其他平台的写入语义。
+
+`skv-server` 的 crate 内密钥管理由 `key_management` 持有。库加载成功后才能签名或变更，变更成功前自动原子保存。加密备份按字节返回，不写导出文件。口令强度和远端授权归产品与服务层。持久库支持 Linux ext4、Windows 本地 NTFS 和 macOS 本地 APFS。建议让服务创建专用目录。Windows 要求当前用户所有、禁止继承且仅当前用户拥有完全控制权，拒绝重解析点。macOS 要求当前用户独占权限、无扩展 ACL，路径不能经过符号链接。Windows 使用文件刷新和写穿透重命名，两个新增平台均未验证真实断电恢复。条目保存创建时间、用途和可选有效期；签名在解封前拒绝已到期密钥。管理创建支持 Ed25519、ECDSA P-256 和 RSA 3072，内部别名由密钥 ID 派生。删除是不可逆的吊销墓碑，不是保留材料的卸载。当前磁盘格式为 v3、导出包为 v2，旧格式按无效格式拒绝，不迁移或覆盖。该模块通过 `admin_api` 注册管理端点，并由 `agent_api` 在逐请求凭据认证与授权后调用 `VaultSession` 完成 Agent 签名。
+
+`skv-server` 的 `logging` 模块负责脱敏诊断记录、查询、CSV 和签名指标。调用方提供 `sqlx::SqlitePool` 并管理其生命周期，诊断保留期默认 30 天、可配置，不单独长期归档。它不持有鉴权状态，也不替代审计日志。管理端只读查询由 `admin_api` 提供，尚未接入真实签名事件采集。
+
+`audit` 接收调用方提供的 `sqlx::SqlitePool`，向 `skv_audit_events` 顺序追加时间、操作人、动作、对象和脱敏来源网段。SQLite 分配用于分页的内部序号，`AuditLog` 按操作人和动作查询。管理查询权限及写入失败后的业务处理由调用入口负责。现阶段由服务装配接入各事件入口。
+
+`client_credentials` 是 crate 内的客户端登录凭据管理模块。服务启动时先用共享池初始化凭据表（schema v2，含环境字段；作用域位图范围 0..31，包含 `sign`、`list_keys`、`read_pubkey` 与 `sign_unbound`；项目未正式发布，不迁移旧定义创建的本地库），无需额外配置即可构造凭据管理器并加载授权缓存。每个库由一个管理器写入。默认有效期 90 天，可显式签发永不过期凭据。已过期但未吊销的凭据可通过编辑有效期恢复；已吊销凭据不可恢复、轮换、编辑参数或重新启用，但可被删除清理。任意状态凭据均可永久删除，删除在事务内移除记录并使授权缓存与已建立会话绑定立即失效。参数编辑在单次写事务与 revision 递增中持久化并刷新授权缓存。签发与轮换成功时才交付 secret，库中只保留带域分隔的 SHA-256 摘要与元数据；旧 HMAC(pepper, secret) 摘要不迁移、不改写，对应凭据校验失败，可通过吊销并重签恢复。签名前凭据检查只读内存，并校验当前状态、作用域、来源和签名密钥白名单；`sign_unbound` 必须与 `sign` 同时存在才生效，默认签发凭据仍仅含 `sign`。此模块已接入 Agent HTTP 路由的逐请求认证与签名前授权检查，并继续独立承担管理端鉴权；管理写操作接入共享审计。
+
+`alarm` 提供统一异步发送接口、飞书/Lark、企业微信和 SMTP 适配器，以及基于可信设备上下文的独立规则决策。内置加载器随管理器启动注册，扩展通道在启动前通过各自的静态 `register()` 注册。装配方为一个逻辑数据库打开一个管理器，SQLite 恢复多实例配置与启停状态。Webhook 环境变量存放完整 URL，SMTP 环境变量存放含 `username` 和 `password` 的 JSON，两类引用名均以 `SKV_ALARM_` 开头。飞书/Lark 使用与该适配器兼容的自定义文本机器人配置，邮件使用隐式 TLS 465 或强制 STARTTLS。管理端通过 `admin_api` 提供通道创建、摘要列表、启停和试发；规则、下发设置与已知问题尚未暴露管理操作，签名链仍未接入。
+
+`skv_server` 导出 `HyperHttpServer` 和 `HttpServerConfig`。服务入口在共享实例上调用 `account::register_with_login_listener`，无监听需求的调用方仍可使用 `account::register`；两种入口都执行同一套摘要登录、服务端证明和验签刷新契约。`POST /account/login` 使用 `user_name`、`timestamp`、`password`、`login_nonce`：`login_nonce` 为 32 字节安全随机数的无填充 Base64url；`password` 为 64 位小写十六进制最终摘要 `hex_lower(SHA-256(D || ASCII(decimal(timestamp))))`，其中内层 `D = SHA-256(UTF8(管理员密码))` 由服务端启动时从配置口令生成并只保存在零化内存。服务端用自身 Unix 整秒先拒绝未来时间戳，再要求 `0 <= now - timestamp <= 30`（恰好 30 秒有效）；同一进程内同一管理员和时间戳只允许一次正确验证通过，错误摘要不占位，容量不足拒绝新登录，重启清空记录。旧客户端、缺失或非法随机数、明文密码、毫秒时间戳以及过期或重复请求均不签发令牌。成功响应 `result` 仍含 `session` 和 `refresh_session`，并增加 `proof_public_key` 和 `server_proof`：证明以 `D` 为 IKM、`login_nonce` 原始字节为 salt、`ASCII("skv-login-v1/server-proof")` 为 info 经 HKDF-SHA-256 得到 32 字节密钥 `K`，再对 `F("skv-login-v1", user_name, timestamp, login_nonce, SHA-256(session), SHA-256(refresh_session), proof_public_key)` 做 HMAC-SHA-256；所有二进制字段统一使用无填充规范 Base64url，`F` 为各字段加 2 字节大端长度前缀后按顺序拼接（字符串取 UTF-8，整数取规范十进制 ASCII，密钥、摘要和随机数取解码后的原始字节）。`proof_public_key` 是当前进程独立随机生成的 ECDSA P-256 未压缩公钥（65 字节），独立于管理员 JWT Ed25519 密钥和 SSH 密钥，重启换钥。`POST /account/refresh_session` 保留原 Bearer 刷新令牌，必须额外携带 `X-SKV-Refresh-Nonce`（新的 32 字节随机数 Base64url）；成功响应增加 `result.refresh_signature`，为同一证明私钥对 `F("skv-refresh-v1", refresh_nonce, SHA-256(old_refresh), SHA-256(new_session), SHA-256(returned_refresh))` 的 ECDSA P-256/SHA-256 签名（64 字节大端 `r||s`）。管理台验证登录证明后才采用令牌并固定公钥，刷新只用该公钥验签，失败即清空会话要求重新登录。登录与刷新响应仍使用 HTTP 200 的 `err`/`msg`/`result` 信封，业务错误码沿用库约定且不返回令牌。账号查询要求有效业务 JWT。登录与按请求体查询账号的 JSON 上限为 64 KiB，登录限流优先采用 `X-Real-IP`，并在读请求体前检查限额。
+
+账号端点使用库的原生响应，成功和账号错误均为 HTTP 200。客户端读取 `err` 字段，值为 0 表示成功，超额时返回 `TooManyRequests` 对应的错误码。登录和按请求体查询账号的 JSON 上限为 64 KiB。
+
+### 服务端启动配置
+
+以 `--config` 启动时，服务端通过 `sfo-log` 将带 UTC 时间和级别的运行日志写到标准错误流，不创建日志文件。`INFO` 显示启动和组件状态、绑定成功后的监听地址、登录成功及已写入审计的管理动作类别。`WARN` 提示登录失败、密钥库不可用或数据库重试。`ERROR` 提示启动失败、审计异常或高优先级告警投递失败。审计异常时，相关业务操作可能已经生效。
+
+终端日志仅接收指定事件，`RUST_LOG` 不会开启第三方请求明细。队列满时会丢弃新的运行提示，Ctrl+C 也可能中断尚未写出的消息。审计和 SQLite 诊断记录仍按各自的规则保存。升级 `sfo-http` 时需核对绑定成功通知的来源和格式，见 [运行日志输出](../../src/skv-server/src/runtime_log.rs)。
+
+将 [YAML 示例](../../src/skv-server/config.example.yaml) 复制到只有服务账号可读写的目录，例如 `config.yaml`。替换管理员密码占位符。用 `skv-server --config config.yaml` 启动。示例中的密钥库保留可选路径与可选的 KDF 内存配置，口令不写入配置。
+
+配置文件上限为 64 KiB。建议使用 UTF-8 YAML，口令、路径和十六进制字符串建议加引号。按内容读取，原 JSON 文件可继续使用，管理接口仍使用 JSON。**已有部署可保留原配置文件路径**，即使将内容改成 YAML 也可沿用原数据库。将 `config.json` 改名为 `config.yaml` 会让服务使用 `config.yaml.sqlite3`，不会自动迁移 `config.json.sqlite3` 中的数据。
+
+启动配置的 `account` 对象需要 `username`、`password`，`login_rate_limit` 对象需要正数 `window_seconds`、`max_attempts`。`port` 缺省为 `8080`。顶层可选 `environment`、`region` 字符串仅用于概览展示：去除首尾空白后空串视为缺失，非空时最长 64 字符且不得含控制字符，否则启动失败。可选 `vault` 对象包含可选 `path` 与可选 `kdf`。`path` 缺省为当前工作目录下的 `data/vault.skv`，相对路径按进程工作目录解释。`kdf.memory_mib` 控制新建密钥库与新导出备份的 Argon2id 内存成本，缺省 62 MiB（`m_cost = 63,488` KiB），允许 1..1024 MiB，`t=4`、`p=4` 固定；非法值按 `invalid server configuration` 启动失败，发生在创建数据库与密钥库之前。打开既有密钥库或导入既有备份时按文件头记录的 `salt/m_cost/p_cost/t_cost` 参数派生，并在分配派生内存前完成规范格式、1..1024 MiB 范围与固定 `t/p` 校验，因此兼容旧 1 GiB 文件且不改写文件、不要求迁移。启动阶段不读取口令、不创建目录或密钥库文件，口令通过管理员安全通道提交解锁，且只保存在进程内存中，服务重启后重新锁定。已移除 `vault.passphrase`、`vault.mode` 与 `client_credentials` 配置项，仍包含这些字段的旧配置按未知字段启动失败，不自动迁移。配置及账号初始化成功后，程序绑定 `127.0.0.1`。密钥库未解锁或未初始化时管理认证与其他管理页面仍可用，密钥与备份恢复接口返回 HTTP 423 及当前状态；在支持的文件系统上首次真正保存（创建密钥或恢复导入）时才创建父目录与密钥库文件。配置错误不会创建、重置或覆盖密钥库。部署侧 HTTPS、Vault 和 SSH 签名属于各自的服务边界。
+
+#### 管理员 JWT 签名密钥
+
+- 省略 `account.signing_key` 时，服务首次启动在配置文件同目录生成 `admin-signing.der`，重启复用。已有文件损坏、不可读或不是普通文件时启动失败，不会覆盖。首次创建要求目录可写且文件系统支持硬链接。请限制目录和备份访问权限，Windows 新文件继承目录 ACL，Unix 新文件权限最多为 0600。
+- 同一目录中的配置默认共用一把密钥。需要隔离管理员会话的实例请使用不同目录或分别指定不同的内联密钥。备份时请保留密钥，丢失后重新生成会使旧令牌失效。
+- 若指定 `account.signing_key`，服务只用这个值，不读写默认文件。可复制 `openssl genpkey -algorithm ED25519` 输出中间的 Base64 正文，去掉首尾标记和换行后作为单行字符串填写。格式为未加密 Ed25519 PKCS#8 DER 的标准 Base64。空值或格式错误会导致启动失败。配置及备份包含明文私钥，请勿提交到仓库。
+- 升级时，旧 `account.signing_key_path` 按未知字段忽略，不自动导入或删除旧文件。若要保留原密钥，可将原 DER 文件的单行 Base64 写入 `signing_key`，或在首次启动前将原 DER 置于默认位置。切换到不同密钥会使旧令牌失效。该密钥仅用于管理会话，不能用于 SSH 签名授权。
+- 直接调用 Rust 账号注册接口时，请提供内联密钥或用 `AdminAccountConfig::with_config_path` 绑定服务配置路径。两者都未提供时，注册返回配置错误。
+
+### 服务存储与管理员登录审计
+
+`main` 为每个服务实例创建一个 `ServiceStorage`，数据库文件名为配置文件路径追加 `.sqlite3`。配置和数据库应置于仅服务用户可读写的目录中。旧的 `.audit.sqlite3` 和其他独立库不自动迁移或删除。先由凭据模块检查空库及全库版本（当前凭据 schema 为 v2；v1 及未知版本按不支持拒绝，不迁移、不覆盖），再用同一个 `SqlitePool` 依次初始化审计、诊断和告警存储。数据库不兼容时禁止重置。其他模块通过装配层获取已初始化的 `Arc<AuditLog>`，无需自己打开审计库。写审计前应先结束自身写事务并释放连接。
+
+`account` 通过 `LoginEventListener` 通知一次登录结果。监听器实现须使用 `#[async_trait::async_trait]` 和 `async fn on_login`。成功操作人为已验证的管理员主体，失败（含限流、无效请求及签发失败）记为 `unknown`。审计来源只取直连对端，持久化时脱敏为网段。刷新和账号查询不发登录通知。
+
+登录监听器直接等待共享审计对象的 `record`，上限为 500 毫秒。正常写入在登录响应之前完成。数据库初始化失败时保留账号服务并在后台重试初始化。审计未就绪、写入失败或超时会产生脱敏诊断，不改变登录结果，不缓存或重放事件。超时并不能确定 SQLite 是否已经提交。
+
+`GET /api/admin/v1/audit-events` 要求唯一的管理员 Bearer 访问令牌。必填 `limit`（1 至 200），可选 `actor` 和 `action` 精确匹配审计编码（如 `admin:admin`、`admin_login_failed`），可选 `before_seq` 为正整数。JSON 返回按写入序号倒序排列的 `entries`，每项含 `recorded_at_ms`、`actor`、`action`、`object`、`source`。下一页使用返回的 `next_before_seq`，末页为 null。参数无效返回 400，认证无效返回 401，审计不可用返回 503。
+
+签名日志的两个 GET 接口也要求唯一的管理员 Bearer 访问令牌，响应禁用缓存。参数错误返回 400，未授权返回 401，存储不可用返回 503。
+
+- `/api/admin/v1/sign-logs` 必填毫秒时间范围 `from_ms`（含）和 `to_ms`（不含）。可选精确筛选项为 `outcome`（success、denied、error）、`client_id` 和 `key_id`（32 位十六进制）、`source_ip`、`reason_code`（access_denied、key_unavailable、service_failure）。`limit` 默认 100，范围 1 至 500。返回 `entries`，按时间和日志 ID 倒序。保持筛选条件，把 `next_cursor` 作为下页的 `cursor`，末页为 null。
+- `/api/admin/v1/sign-logs/{log_id}` 使用列表中的正整数日志 ID。未找到或非签名事件返回 404。详情和列表行均只含 `log_id`、`occurred_at_ms`、`event_kind`（sign_request）、`outcome`、`client_id`、`key_id`、`source_ip`、`duration_ms`、`reason_code` 和 `signing_mode`（`bound`/`unbound`；非签名事件为 null），缺失值为 null。CSV 导出在原有列末尾追加 `signing_mode` 列；既有审计表与审计动作不变。项目未正式发布，不迁移或兼容缺少 `signing_mode` 列的旧本地诊断库，如有需要由使用方重建诊断数据库。
+
+托管密钥管理接口也要求唯一的管理员 Bearer 访问令牌，响应禁用缓存，失败只返回标准错误。参数错误、无效密钥标识或未支持的算法返回 400，未知密钥返回 404，状态冲突返回 409，密钥库未解锁或未初始化返回 423 及 `state`（`uninitialized`/`locked`），其他密钥库不可用或提交结果不确定返回 503。创建和删除成功后在 500 毫秒内同步写审计；审计失败时返回 503，并以 `operation_completed` 和 `key_id` 说明密钥库变更已生效。
+
+- `/api/admin/v1/keys` 的 `GET` 支持 `comment` 不区分大小写子串、`algorithm`、`purpose` 精确匹配和 `expired` 布尔筛选。`limit` 默认 50、范围 1 至 200，`cursor` 为 `created.key_id`。返回 `keys`、`next_cursor`、全量汇总 `summary` 和 `stats_available`。密钥项含 `key_id`、`alias`、`algorithm`、`comment`、`purpose`、`fingerprint`、OpenSSH 公钥、`created_at`、`expires_at`、`expired` 和 `today_signatures`。今日签名量为 UTC 当日已记录的签名成功事件数；日志不可用时为 null。
+- `/api/admin/v1/keys/{key_id}` 的 `GET` 返回同一形状的单条，未知 ID 为 404。
+- `/api/admin/v1/keys` 的 `POST` 接受 `algorithm`、可选 `comment`、`purpose` 和 Unix 秒 `expires_at`；期限必须晚于当前时间，null 或缺失表示不过期。`ssh-rsa` 固定生成 3072 位 RSA。硬件密钥或未知算法仍不支持。
+- `/api/admin/v1/keys/{key_id}` 的 `DELETE` 永久移除密钥并写吊销墓碑，之后签名失败且同 ID 或指纹不能重新导入。不提供锁定、解锁或保留式卸载。
+
+### 单把托管密钥导入和查看
+
+托管密钥页可粘贴私钥或选择本地文件，并填写注释、用途和将来的到期时间。仅接受单把未加密 OpenSSH Ed25519、ECDSA P-256 或 RSA（2048、3072、4096 位）私钥，不接受 DSA、其他曲线、硬件密钥、加密私钥、公钥或 SKVX 整库包。元数据使用表单值。导入生成新 ID 和内部别名，以原有格式加密追加，既有数据无需迁移。重复公钥或命中吊销记录返回 409。整库追加恢复仍按 053 跳过已有公钥。
+
+导入单把托管密钥成功后，可在“发布到客户端”中勾选一个或多个客户端凭据，也可直接跳过。跳过不改授权，稍后可从密钥详情补充。发布只将密钥 ID 加入所选凭据的白名单，私钥仍由服务端保管。已授权、已覆盖全部密钥、非启用或缺少签名权限的凭据不能勾选。没有列钥权限的客户端不能通过 Agent 自动列出这把密钥。每项独立提交，部分失败保留已完成项。如结果未知，请先在客户端授权和审计中核对，无需再次导入。
+
+管理员可向 `/api/admin/v1/client-credentials/{ak_id}/allowed-keys` 提交 POST，请求体只含 `key_id`。成功返回 `ak_id`、`key_id` 和布尔值 `added`。重复或全量授权返回 false。仅实际追加才使旧绑定失效并记录 `client_policy_changed`，凭据 token 与其他设置不变。密钥库须已解锁，密钥须可用，凭据须有效且具备签名权限。审计未确认时返回 503 和 `operation_completed: true`。不迁移已有数据，不自动授予历史密钥，旧服务端可通过现有客户端编辑功能手动添加。
+
+RSA 的公钥和筛选类型为 `ssh-rsa`。导入仅接受未加密 OpenSSH 单密钥文件，不支持传统 PEM 或 PKCS#8。RSA 仅用于托管用户密钥，主机绑定算法范围不变。SKV2 与 SKVX 新增可变长度 RSA 密钥条目。升级不迁移、不重置已有数据。写入 RSA 前保留独立旧版备份，先升级 shim 再授权 RSA，旧 shim 可能拒绝整个混合列表。旧服务可能无法读取含 RSA 的库和备份。降级前另行保存新增数据，使用兼容快照恢复，避免覆盖原库。
+
+在密钥详情选择“查看私钥”后，管理员可在弹窗中查看并手动复制未加密的 OpenSSH 私钥，包括过期但未删除的密钥。此操作会将明文交给浏览器，必须信任管理台和运行环境。关闭、切页、退出或会话失效会清除显示，不自动复制或下载。浏览器字符串无法保证物理擦除，复制后请自行清理剪贴板。Agent 客户端无法取回私钥，签名授权不变。
+
+两项操作复用 050 的内层 TLS、052 和 053 使用的分块传输。每次都需管理员会话、已解锁的密钥库及重新输入的解锁口令。通过安全通道调用 `transfer`，文本段为 1 至 32768 字节的 UTF-8 JSON，必填 `passphrase`（1 至 1024 UTF-8 字节）。通道在上传前后和交付私钥时复核授权，不提供普通 HTTP 回退。
+
+- `key.import` 可选 `comment`、`purpose`、`expires_at`（Unix 秒），二进制段为 1 至 16384 字节的 OpenSSH 私钥。成功返回新密钥公开信息，记录 `key_imported`。若提交后审计未确认，返回 503、`operation_completed=true` 和 `key_id`，请刷新列表核对。
+- `key.private_view` 还需 `key_id`，不上传二进制数据。未知或已删除返回 404。确认 `key_private_viewed` 审计后才返回私钥原始字节，审计失败或超时返回 503 且不交付私钥。两种审计对象均为 `key:<key_id>`。
+- 输入或口令错误返回 400，超限 413，未初始化或锁定返回 423 和 `state`，完成初始化或解锁后需重新操作。两项操作共享口令失败计数，60 秒内错 5 次后限流并返回 429，验证成功清零。断线后不重试，结果不明时先核对列表和审计。
+
+### 管理台安全通道
+
+状态查询 `GET /api/admin/v1/vault/state` 仍要求管理员 Bearer 令牌，返回 `uninitialized`、`locked` 或 `unlocked`，无副作用。旧版挑战签发和解锁 POST 路由已经移除。旧客户端必须升级，已打开的管理台请重新加载。服务端和客户端一起回滚或升级，密钥库数据无需迁移。
+
+浏览器按需加载 `/console/wasm/secure-channel.js`。独立的 `tls-wasm` 包通过同源 WebSocket 与独立的 `tls-server` Rust 库交换标准 TLS 1.3 数据。两端用 rustls 和 ring，采用原始 P-256 公钥与传统密钥交换，禁用 0-RTT 和会话恢复。服务端将通道库、管理台和 WASM 内嵌在同一可执行文件中，部署时无需额外的服务、前端目录、构建工具或 CDN。
+
+生产管理台使用 HTTPS，网关在外层终止 WSS。为 `/api/admin/v1/secure-channel` 新建 HTTP/1.1 上游连接，保留原始 Host（包括非默认端口）、Origin、Upgrade 和 Connection 升级头。允许同源 WASM 加载及 CSP 的 `script-src 'self' 'wasm-unsafe-eval'`，保留 `application/wasm` 类型。页面与网关的同源策略须允许连接对应 WSS 地址。只在本机开发时允许回环页面使用 HTTP/WS。原生客户端可以不发 Origin，仍须完成 TLS 和管理员认证。升级或资源加载失败时无降级路径。
+
+客户端先按登录契约验证 `proof_public_key`，内层握手校验固定公钥及握手签名，协商 ALPN `tls-channel/1`。TLS 字节通过二进制 WebSocket 消息传输，记录边界独立于消息边界。内层每帧以四字节大端长度开头，后跟最多 65536 字节的帧体。控制帧使用 UTF-8 JSON。请求字段为递增正整数 `id`、操作名 `op` 和 `payload`。首帧操作 `auth` 载荷为管理员访问令牌字符串，成功后才接受业务。响应为同一 `id`、数字 `status` 和 `data`。连接最多 64 条，全局最多 8 个同时处理的操作，每条连接按序处理。握手与认证各限 10 秒，空闲 120 秒后断开。管理台在刷新令牌、退出或失效时废弃旧通道，换钥需重新登录。每次操作均重新认证并检查权限。断线后不重放，结果未知时先查询状态。
+
+内层 TLS 防止只转发流量的网关读取通道内的口令和响应。外层登录与刷新令牌仍对终止网关可见。管理台和 WASM 的分发必须可信，替换脚本或持有被盗令牌的攻击者超出这层保护。通道认证不会授予 SSH 签名权限。通道支持初始化、解锁、备份、恢复以及需要独立确认口令的单把导入和查看私钥。
+
+操作 `vault.initialize` 和 `vault.unlock` 的载荷为 1 至 1024 个 UTF-8 字节的口令字符串，对应未初始化和锁定状态。成功返回 200 和 `data.state = "unlocked"`。实际状态冲突返回 409 和当前状态，不运行密钥派生或记录成功审计。并发初始化仅一方生效。口令错误或密钥库损坏返回 400 并保持锁定。进程内 60 秒窗口失败 5 次后返回 429，不再执行 KDF。成功清零计数。成功记录 `VaultUnlocked`，口令验证失败或节流记录 `VaultUnlockFailed`。操作完成但审计未确认时返回 503，`data` 中包含 `operation_completed: true` 和 `state: "unlocked"`，切勿重复提交。口令不进入配置、数据库、日志、审计或响应。重启后密钥库重新锁定。
+
+旧版 `POST /api/admin/v1/vault/backups` 和 `POST /api/admin/v1/vault/restores` 已移除，调用方须与服务端一起升级。通过已认证的同一安全通道调用 `transfer(op, passphrase, bytes, {signal})`。口令非空，按 UTF-8 字节计，和原始文件合计最多 48 MiB，单个文件最多 32 MiB。服务端同时最多两次传输，上传和返回各限 120 秒。传输开始、上传结束、交付文件时复核授权。
+
+控制请求为 `{id,op:"$transfer",payload:{op,meta,bytes}}`，后两项为口令和文件字节数。收到 100 才依次发送口令和文件组成的连续字节流。每块仍带四字节大端帧长，帧体为末块标志（0 或 1）、大端 u64 请求 ID、大端 u32 起始偏移及 1 至 32768 字节数据。偏移从零递增，非末块必须满长，末块必须恰好达到声明长度。服务端可直接返回普通 JSON，或以 206 和 `data={kind,length,status}` 指明分块响应，按相同规则发送原始 bytes 或 UTF-8 json，内层 status 为业务结果。传输期间不能交错其他操作。取消或断线不续传，提交后结果未知时应核对密钥列表和审计。
+
+- `vault.backup` 不上传文件，按当前 KDF 配置导出整库，不受页面筛选影响。`VaultBackup` 审计在 500 毫秒内确认后才返回加密包，完整接收后下载 `vault-backup.skvx`。
+- `vault.restore` 在确认追加后上传完整加密包，按包内 KDF 参数校验。恢复串行执行，跳过公钥相同的已有密钥并保留本地配置，只追加缺失项。`restored` 和 `key_ids` 仅包含新增数量和 ID。全部已存在时成功返回 0 和空数组，不重写密钥库或守卫文件，仍记录恢复审计。ID 或别名与其他密钥冲突、命中吊销记录时整包拒绝并返回 409。错误口令、损坏或明文包返回 400，过大返回 413，未初始化或锁定返回 423，服务异常返回 503。`VaultRestore` 审计在 500 毫秒内未确认时返回 503，`operation_completed=true`、数量及 ID 表示已生效，不要重复提交。
+
+客户端授权管理接口同样要求唯一的管理员 Bearer 访问令牌，响应禁用缓存。参数错误返回 400，未知 `ak_id` 返回 404，状态冲突返回 409，存储不可用或提交结果不确定返回 503。写操作成功后在 500 毫秒内同步写审计；审计失败时返回 503，并以 `operation_completed` 和 `ak_id` 说明持久变更已生效，不重试审计。
+
+- `/api/admin/v1/client-credentials` 的 `GET` 支持 `label` 不区分大小写子串、`ak_id` 精确匹配、`environment`（production、staging、development）、`status`（active、disabled、expired、revoked）和 `source`（规范化 IP 或 CIDR 精确匹配白名单）筛选。`limit` 默认 50、范围 1 至 200，`cursor` 为 `issued_at.ak_id`。返回 `credentials`、`next_cursor`、全量 `summary` 和 `stats_available`。每项含 `ak_id`、`client_id`、`label`、`environment`、生命周期时间、状态、作用域、密钥白名单、来源白名单、`device_id`、`rate_limit`、`last_used_at_ms`、`signatures` 和 `denied`。使用统计按 `client_id` 从诊断日志聚合；日志不可用时统计为 null。
+- `/api/admin/v1/client-credentials/{ak_id}` 的 `GET` 返回同一形状的单条，未知 ID 为 404。
+- `/api/admin/v1/client-credentials` 的 `POST` 签发时按指定的绝对 Unix 秒保存到期时间。取得写锁时若已到期则返回 400，不签发凭据。请求接受 `label`、`environment`、可选 `expires_at`、`scopes`、`allowed_keys`、`allowed_cidrs`、`device_id` 和 `rate_limit`。`expires_at` 缺失表示 90 天，null 表示不过期，数值必须晚于当前时间。`scopes` 缺省为 `sign`，不接受 `admin`；可包含 `sign_unbound`（未绑定签名），且必须同时包含 `sign`，否则返回 400。`allowed_keys` 为显式密钥 ID 列表，缺省或空表示不允许任何密钥，不解释为全部密钥。`client_id` 和 `ak_id` 由服务端生成；成功仅本次返回完整 `token`。
+- `/api/admin/v1/client-credentials/{ak_id}` 的 `PATCH` 部分更新未吊销凭据，接受 `label`、`environment`、`expires_at`、`scopes`、`allowed_keys`、`allowed_cidrs`、`device_id`、`rate_limit` 的任意非空子集：未提供字段保持原值，`expires_at`、`device_id`、`rate_limit` 显式 `null` 清除，`allowed_keys`/`allowed_cidrs` 空数组清空白名单，非可空字段显式 `null`、空请求体、未知字段与非法值返回 400；校验同签发（`label` 非空且不超过 200 字节、不含控制字符，`environment` 仅 production/staging/development，`scopes` 不接受 `admin` 且 `sign_unbound` 必须同时包含 `sign`，`allowed_keys` 为 32 位十六进制密钥 ID，`allowed_cidrs` 为合法 IP/CIDR，`rate_limit` 为 1..=4294967295 或 `null`，`expires_at` 为晚于当前时间的 Unix 秒或 `null`）。未知 `ak_id` 返回 404，已吊销返回 409；停用与已过期凭据可编辑且启停状态保持不变，启用中已过期凭据以未来 `expires_at` 编辑后恢复可用。成功后 revision 递增，后续 Agent API 请求按新策略判定，编辑前授权缓存与已建立会话绑定失效；凭据 secret/token 不变，响应为详情形状且不含 token，并在 500 毫秒内写入管理员操作、审计动作 `client_policy_changed`、对象 `credential:<ak_id>` 的审计，审计失败返回 503 且带 `operation_completed: true` 与 `ak_id`。旧 `/api/admin/v1/client-credentials/{ak_id}/expiry` 接口已移除，历史 `client_expiry_changed` 审计记录仍可读取。
+- `/api/admin/v1/client-credentials/{ak_id}/enable` 与 `disable` 的 `POST` 只改变启停状态。启用要求未过期且当前为停用；已吊销或已过期返回 409。
+- `/api/admin/v1/client-credentials/{ak_id}/rotate` 的 `POST` 生成新 secret 并以原 ID、环境、有效期和策略继续使用，成功仅本次返回完整 `token`；已吊销或已过期返回 409。
+- `/api/admin/v1/client-credentials/{ak_id}/revoke` 的 `POST` 设置吊销并删除摘要，不可重新启用、轮换或编辑参数，但可继续删除清理；重复吊销返回 409。
+- `/api/admin/v1/client-credentials/{ak_id}` 的 `DELETE` 永久删除任意状态的凭据记录并返回 `{"deleted": true, "ak_id": "<ak_id>"}`；成功移除该行后，原 token 认证、授权缓存与已建立会话绑定立即失效，响应不含 token；不删除审计、诊断或告警历史记录。未知或重复删除返回 404；成功后在 500 毫秒内写入管理员操作、审计动作 `credential_deleted`、对象 `credential:<ak_id>` 的审计，审计失败返回 503 且带 `operation_completed: true` 与 `ak_id`。删除与吊销不同：吊销保留记录且不可重新启用，删除移除记录且不可恢复。
+
+告警通道管理接口要求唯一的管理员 Bearer 访问令牌，响应禁用缓存。参数错误或非内置通道类型返回 400，未知通道返回 404，重复通道 id 返回 409，alarm 模块未初始化或存储不可用返回 503。创建和实际启停变更成功后在 500 毫秒内同步写 `alarm_channel_changed` 审计；审计失败时返回 503，并以 `operation_completed` 和通道 id 说明持久变更已生效。列表与试发不写审计。响应、日志和审计不返回配置或凭据内容。
+
+- `/api/admin/v1/alarms/channels` 的 `GET` 支持 `state`（enabled、paused）和 `kind`（wecom、feishu_lark、email）筛选。`limit` 默认 50、范围 1 至 200，`cursor` 为上一页最后一个通道 id。返回 `channels`（id、name、kind、state）、`next_cursor` 和全量 `summary`（total、enabled、paused），不返回配置或凭据引用。
+- `/api/admin/v1/alarms/channels` 的 `POST` 创建通道，接受 `id`、`name`、`type` 和 `config`。`type` 只接受企业微信 `wecom`、飞书/Lark `feishu_lark` 和邮件 `email`。前两者的 `config` 只含 `webhook`（`SKV_ALARM_` 前缀的环境变量引用名，变量值为完整 HTTPS Webhook URL）；邮件 `config` 含 `host`、`port`、`from`、`recipients` 和 `credentials`（凭据引用名）。不接受明文凭据；Syslog 与通用 Webhook 没有内置适配器，直接拒绝。新通道默认启用。
+- `/api/admin/v1/alarms/channels/{id}` 的 `PATCH` 只接受布尔 `enabled`，用于启停，不提供配置编辑、重命名或删除。重复设置当前状态返回原状态且不写审计。并发设置同一状态时，每次实际切换只追加一条变更审计。
+- `/api/admin/v1/alarms/channels/{id}/test` 的 `POST` 对单个通道试发。启用通道返回 `outcome`（sent、skipped_paused、failed），失败附固定 `reason`（missing_credential、invalid_configuration、timeout、rejected、transport、transient）；停用通道返回 skipped_paused 且不外发。
+- `/api/admin/v1/alarms/test` 的 `POST` 只对所有已启用通道试发，返回逐通道结果和 sent、failed、skipped_paused 计数；停用通道不参与发送，单通道失败不影响其他通道。
+
+系统概览接口同样要求唯一的管理员 Bearer 访问令牌，响应禁用缓存，只读聚合现有内存状态与表，不新增持久数据。`GET /api/admin/v1/overview` 返回 `generated_at_ms`、`runtime`、`keys`、`credentials`、`signing`、`alarms` 和 `pending`。今日与昨日按 UTC 自然日划分；24 小时窗口覆盖今日与昨日，近 100 分钟的 20 个完整五分钟桶是 24 小时窗口的子集，各窗口在自身范围内不重复计数、不遗漏边界；P99 按有效耗时升序取第 `ceil(0.99 × n)` 个值，无有效耗时返回 null，昨日成功数为 0 时变化百分比为 null。日志库可读与签名事件采集独立判断。当前管理进程未接入采集，即使日志库已打开，`signing.available` 也为 false，原因是 `signing_events_unavailable`，不生成签名待办。日志库本身未就绪时优先报告 `diagnostic_log_unavailable`。各段独立带 `available` 与 `reason`：诊断日志、密钥库（未解锁或未初始化同样视为不可用）、凭据存储或告警存储缺失时只影响对应段，其他数据继续返回；本地监听为回环 HTTP，外部 TLS 与 Unix socket 恒标不可用，不从端口推断。密钥锁定/卸载、告警规则、下发设置与已知问题没有读取能力，明确标注不可用。待处理事项按固定等级列出非零来源，并用现有列表筛选参数给出跳转提示；除审计计数外的查询或存储失败返回 503，审计计数失败降级为待处理来源不可用。响应不含私钥、凭据、Webhook 地址或签名原文。
+
+### Agent HTTP 接口
+
+`skv-server` 启动时随管理服务默认注册三个 Agent 路由，不需要新增配置段。旧版配置可直接启动；路由可用不代表密钥库已解锁或密钥已授权。三个接口均要求唯一 `Authorization: Bearer <客户端授权 key>` 请求头：方案名大小写不敏感，授权 key 原样区分大小写，缺失、重复、逗号合并、错误方案、裸 key 或重复前缀统一返回 401 `AUTH_FAILED` 和 `WWW-Authenticate: Bearer`。认证逐请求调用客户端凭据模块，来源只取直连对端地址，不信任 `X-Forwarded-For`、设备标识或客户端自报地址。响应均禁用缓存，成功为 `{"result":{...}}`，失败为 `{"error":{"code":"..."}}`，请求与响应体上限各 1 MiB。
+
+- `GET /api/agent/v1/keys`：需要 `list_keys` 与 `sign`。返回当前凭据允许使用且未过期的托管密钥数组 `keys`，每项含 `key_id`（32 位小写十六进制）、`algorithm`、`public_key_blob`（无填充 Base64url）和 `comment`，不返回内部别名。无查询参数和请求体。
+- `POST /api/agent/v1/bindings`：需要 `sign`，使用 `application/json`。字段为 `host_key_blob`、`ssh_session_id`、`host_signature`（无填充 Base64url 二进制）和 `is_forwarding`（布尔）。仅支持 Ed25519 与 ECDSA P-256 主机公钥；校验主机对原始 SSH 会话标识的签名并拒绝转发。返回 `binding_id` 与 Unix 秒 `expires_at`，绑定最长 300 秒且不超过凭据有效期，仅驻留服务端内存，重启全部失效。同一凭据版本重复绑定同一会话返回 409。
+- `POST /api/agent/v1/sign`：使用 `application/json`。`binding_id` 可选，其余字段为 `public_key_blob`、`data`（原始 SSH 待签登录数据的无填充 Base64url）和 `flags`（Ed25519 和 P-256 为 0，RSA 仅接受 2 或 4）。提供 `binding_id` 时需要 `sign`，绑定须属于当前凭据 ID、客户端与凭据 revision 且未过期；`data` 须为普通 `publickey` 或 `publickey-hostbound-v00@openssh.com` 用户认证请求原文，包含匹配绑定的会话标识 SSH string、消息类型、用户名、`ssh-connection`、签名标志、算法、公钥及 hostbound 内嵌主机公钥，且无尾随数据；按公钥 blob 唯一匹配托管密钥并复核当前授权与有效期；成功返回 `signature_blob`；同一绑定同一数据的并发或重复请求返回 409 `REPLAY`，且签名一旦生成不会自动重签。省略 `binding_id` 时需要 `sign` 且 `sign_unbound`，走未绑定签名路径：不复用绑定与 409 重放检查，无法校验会话绑定与 hostbound 内嵌 host key 属于当前会话，但仍校验 `data` 为结构合法的普通/hostbound 登录认证请求（会话标识非空、消息类型、用户名、`ssh-connection`、签名标志 1、算法/公钥匹配托管密钥、无尾随数据），按托管密钥授权与有效期签名；未绑定模式不提供反中继保证。
+- 两种签名模式的签名日志 `signing_mode` 分别为 `bound` 与 `unbound`；拒绝或错误按既有 `AuthorizationDenied`/`SignFailed` 等审计动作记录，不新增审计动作。
+
+错误码映射：400 `INVALID_REQUEST`、401 `AUTH_FAILED`、403 `DENIED`、409 `REPLAY`、413 `TOO_LARGE`、415 `UNSUPPORTED_MEDIA_TYPE`、423 `VAULT_LOCKED`、503 `UNAVAILABLE`。JSON 解析拒绝未知字段、重复字段、截断、尾随数据和非规范 Base64url。认证与拒绝写入现有审计动作，签名写入现有 `skv_diagnostic_log_v1` 签名日志与 `SignSucceeded`/`SignFailed` 审计；成功审计完成前不返回签名，审计或日志写入失败返回 503 且不交付签名，已生成的签名不会重签。
+
+### skv-shim 配置与使用
+
+`skv-shim --version` 不读取配置。无参数启动时按平台加载唯一配置文件：
+
+- Windows：`%APPDATA%\skv-shim\config.yaml`
+- Linux：`$XDG_CONFIG_HOME/skv-shim/config.yaml`（未设置、为空或非绝对路径时回退 `$HOME/.config/skv-shim/config.yaml`）
+- macOS：`~/Library/Application Support/skv-shim/config.yaml`
+
+`skv-shim --config <路径>` 只读取指定文件。配置为 YAML 映射，仅接受 `server_url`、`auth_key`、可选 `socket_path`、`connect_timeout_ms`（默认 5000）与 `request_timeout_ms`（默认 15000）。`auth_key` 直接填写管理台签发或轮换返回的完整 `token`（不包含 `Bearer `），格式非法、含空白换行、预加前缀或为空时启动失败；错误只输出字段名、固定原因与配置文件路径，不回显配置内容。`server_url` 必须使用 HTTPS；为便于本机联调仅对 `localhost`、`127.0.0.1`、`::1` 允许 HTTP。Unix 配置文件和目录必须归当前用户所有、权限为 0600 或 0400 且目录不被其他用户写入；Windows 配置文件必须归当前用户所有，不限制 DACL 主体，所在目录须为真实目录且非符号链接。
+
+启动后 shim 创建仅当前用户可访问的本地端点：Windows 默认 `\.\pipe\skv-agent-<用户SID>`，使用仅当前用户 ACL、首实例标志并拒绝远程客户端；Linux/macOS 默认位于当前用户 0700 私有运行目录中的 `agent.sock`（`XDG_RUNTIME_DIR/skv-shim/agent.sock` 或临时目录 `skv-shim-<uid>/agent.sock`），并校验目录、socket 权限和连接对端 UID。端点已存在或占用时启动失败，不覆盖其他 Agent 管道或已有 socket；正常退出只清理设备号与 inode 匹配的自有 socket。stderr 会打印实际端点及 `SSH_AUTH_SOCK` 或 `IdentityAgent` 设置提示。
+
+本地协议支持 `REQUEST_IDENTITIES`、`SIGN_REQUEST` 和 `EXTENSION session-bind@openssh.com`，按连接隔离绑定；未知、转发、增删密钥和锁定/解锁请求返回 `SSH_AGENT_FAILURE` 且无副作用。帧长度为 1..=262144 字节，越界或截断断开该连接。`SIGN_REQUEST` 要求 Ed25519 和 P-256 的标志为 0，`ssh-rsa` 用户公钥的标志 2 和 4 分别对应 `rsa-sha2-256` 和 `rsa-sha2-512`，须与登录原文和返回签名一致，禁止 SHA-1：本连接已有未过期绑定时向服务端提交带 `binding_id` 的请求；从未尝试 `session-bind` 的连接改为提交不带 `binding_id` 的未绑定签名请求（是否允许完全由服务端凭据 `sign_unbound` 作用域决定）；一旦尝试过 `session-bind`（无论成功或失败）或绑定过期，本连接不再走未绑定签名，后续成功重新绑定后恢复绑定路径。两种模式都在交付前按请求公钥验证返回的 SSH 签名。HTTP 客户端禁用代理和重定向、不自动重试、限制响应体 1 MiB；响应丢失或无法验证时向 ssh 返回失败。shim 运行时不缓存密钥或凭据，不修改配置文件，不调用管理员接口降级。
+
+#### SSH 配置管理命令
+
+`skv-shim` 提供本地 SSH 配置管理子命令；它们只读写配置与托管片段，不连接服务端、不绑定或创建 Agent 端点、不输出 `auth_key`，也不修改 shim 的 `config.yaml`；主 `ssh_config` 仅由 `add` 自动在首行写入专门 Include、`remove` 删除最后一个托管块时清理该专门行，不改写其他配置：
+
+- `skv-shim add <host> [--config <path>]`：解析与运行时一致的端点（显式 `socket_path` 或平台默认端点；Windows 命名管道按 `ssh_config` 规则将反斜杠写成 `\\`），在 `~/.ssh/config.d/skv-shim.conf`（Windows 为 `%USERPROFILE%\.ssh\config.d\skv-shim.conf`）中写入或更新该主机的托管块，包含 `Host <host>`、`IdentityAgent <端点>` 与 `IdentityFile none`。重复添加同一主机不产生重复块并更新端点；多个主机块按添加顺序保存。`<host>` 为单个 `Host` 模式（主机名、IP 或 `*`/`?` 通配），拒绝空串、空白、换行/控制字符、`#`、`user@host` 与多余参数。写入托管块后检查主配置 `~/.ssh/config`（Windows 为 `%USERPROFILE%\.ssh\config`）：已有等效顶层 Include（精确路径、`~`、相对 `~/.ssh` 或简单通配）时主配置逐字节不变并输出 `already includes`；缺少等效顶层 Include 时在首行插入 `Include ~/.ssh/config.d/skv-shim.conf`（主配置不存在时创建），原内容、换行与 Unix 权限保持不变，位于 `Host`/`Match` 块内的条件 Include 不视为满足并保留原行。主配置为符号链接、非普通文件、非当前用户所有、Unix 组/其他可写、超限、非法 UTF-8 或写入失败时 `add` 返回非零，托管文件与主配置均保持调用前内容。
+- `skv-shim remove <host> [--config <path>]`：只删除目标主机的托管块，其他块保留；移除最后一个托管块后删除托管文件，并仅移除主配置中顶层专门 `Include ~/.ssh/config.d/skv-shim.conf` 行（允许首尾空白与 `Include` 大小写差异），其他内容、顺序与用户自定义/通配/相对 Include 保留；清理后主配置为空时保留空文件不删除。删除非最后主机、主配置不存在或无专门行时不修改主配置（其他等效 Include 不删除）；主机不存在、目标文件非托管或主配置符号链接/不安全/写入失败时失败且保持主配置与托管文件不变（不删除托管文件）。
+- `skv-shim refresh [--config <path>]`：按当前配置与环境重新解析端点，仅刷新托管文件中所有块的 `IdentityAgent` 值，保留 `Host` 行、`IdentityFile none`、块顺序与其他内容；所有块已是当前端点时幂等成功且不改写文件。端点路径随 `XDG_RUNTIME_DIR`/临时目录等变化后用它同步片段；命令不会写回 `config.yaml`，跨会话需要固定端点时请在该配置中显式设置 `socket_path`；`refresh` 只读检测主配置并打印 `already includes` 或提示，不修改主配置。
+- `skv-shim --help`：输出 clap 生成的根帮助，列出默认启动、`--config <path>`/`--version` 用法及带描述的 `add`、`remove`、`refresh` 子命令；`skv-shim add --help`、`remove --help`、`refresh --help` 分别显示对应子命令描述与 `--config <path>` 参数说明，`add`/`remove` 另含 `host` 参数说明。未知命令、选项或缺少参数时以非零状态失败并在 stderr 给出 clap 错误与用法。
+
+托管文件带 `# managed by skv-shim - do not edit` 标记与每主机块的起止标记，仅由 `skv-shim` 读写；写入采用原子替换，Unix 新建目录权限 0700、文件权限 0600，Windows 拒绝符号链接与非常规文件。目标已存在但不含合法托管标记、标记或内容被改动、或目标为符号链接/目录时，`add`/`remove`/`refresh` 返回失败且保持原内容不变；托管文件不存在时 `remove`/`refresh` 失败且不创建。主配置同样原子替换：已有文件保留原 Unix 权限位，新建主配置文件为 0600（新建 `.ssh` 目录 0700）；主配置安全校验拒绝符号链接（包括 dotfiles 链接）、非普通文件、非当前用户所有、Unix 组/其他可写、超限与非法 UTF-8，失败时两个文件均保持调用前内容且不留下临时文件。OpenSSH 对每个参数取最先出现的值，因此专门 Include 写在主配置首行，放在其后的配置不会覆盖片段，需要按主机例外时应写在 `Include` 之前；`add` 已自动维护该行，`remove` 删除最后一个块时按上述规则清理，不需要额外迁移步骤。
+
+示例（域名和授权 key 均为占位符）见 [config.example.yaml](../../src/skv-shim/config.example.yaml)。复制后需替换占位符并设置为仅当前用户可读写的权限。
+
+### 发布说明：已验证的原生 OpenSSH 版本与配置
+
+- Windows：已在 Windows x64 使用 `OpenSSH_for_Windows_9.5p2`（`C:\Windows\System32\OpenSSH\ssh.exe`、`ssh-add.exe`、`sshd.exe`）验证。`ssh-add -L` 通过 `SSH_AUTH_SOCK` 连接 `skv-shim` 命名管道；`ssh.exe` 在 `ssh_config` 中用 `IdentityAgent` 指向显式 `\\.\pipe\skv-agent-...`（配置文件中的反斜杠需写成 `\\`），并用 `IdentityFile none` 禁止本地私钥、`PubkeyAcceptedAlgorithms` 分别限定为 `ssh-ed25519` 或 `ecdsa-sha2-nistp256`、`BatchMode yes` 关闭其他认证回退；本地 `sshd.exe` 仅监听回环地址并使用 Ed25519 主机密钥。两种用户密钥的直连会话绑定与登录命令均通过。
+- Linux 与 macOS：原生 `ssh`、`ssh-add` 和 `sshd` 版本及验证配置需在对应平台验证后补充；在补足真实平台结果前不声称三平台原生验收完成。

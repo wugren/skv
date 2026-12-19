@@ -1,0 +1,133 @@
+# Instantiate only when proposal has a user-confirmed Test Design. Preserve its case IDs, targets, tags, levels, change bindings, and assertions; add execution wiring here. New/changed cases return to proposal for user confirmation.
+# Finish all confirmed test generation and runner registration before executing tests.
+# Commands select only confirmed cases, with explicit filters for existing suites.
+# After test or production implementation repairs, rerun the complete task-scoped all selection.
+schema_version: 1
+# Required completed-testing metadata unless a versioned local exception applies. Generate after production code exists.
+task_manifest: task.yaml
+risk_profile: risk-profile.yaml
+api_impact:
+  public_api: none
+  crate_root_export_change: false
+  build_surface_change: false
+  documentation_examples_affected: false
+# Exact files or directories whose current content binds the run artifact. Risk-triggered
+# API/build-surface tasks must include production scope, repository consumers, fixtures,
+# test code, and documentation examples. testplan.yaml itself is always included.
+evidence_inputs: ["src"]
+contract_checks:
+  mode: disabled
+  reason: no breaking API, crate-root export, build-surface, or documentation-example impact
+  steps: []
+# Risk-triggered example (enable only kinds implementing confirmed proposal obligations):
+# contract_checks:
+#   mode: enabled
+#   steps:
+#     - id: external-new-path
+#       kind: external-positive
+#       assertion: new-path-compiles
+#       name: compile an external consumer using the new path
+#       change_ids: ["CHG-example"]
+#       run: ["<tool>", "<positive-consumer-args>"]
+#     - id: external-old-path
+#       kind: external-negative
+#       assertion: old-path-rejected-for-removed-symbol
+#       name: prove the removed path fails for the expected symbol reason
+#       change_ids: ["CHG-example"]
+#       run: ["<tool>", "<negative-consumer-wrapper-args>"]
+#     - id: removed-symbol-scan
+#       kind: removed-symbol-scan
+#       assertion: no-unallowlisted-old-symbol-references
+#       name: fail on unallowlisted repository references to removed symbols
+#       change_ids: ["CHG-example"]
+#       # Optional helper: install it first, or use the project scanner.
+#       run: ["python", "./harness/scripts/consumer-closure-check.py", "--version", "<version>", "--module", "<module>", "--task-name", "<task-name>"]
+#     - id: repository-compile-closure
+#       kind: repository-compile-closure
+#       assertion: repository-consumers-compile
+#       name: compile affected repository consumers without running tests
+#       change_ids: ["CHG-example"]
+#       run: ["cargo", "test", "-p", "<package>", "--no-run", "--all-targets"]
+#     - id: documentation-examples
+#       kind: documentation-examples
+#       assertion: documentation-examples-compile
+#       name: compile and run doctests or a repository-defined README compile fixture
+#       change_ids: ["CHG-example"]
+#       run: ["cargo", "test", "-p", "<package>", "--doc"]
+defaults:
+  # Repository-relative directory; applies to level and contract commands.
+  workdir: .
+  # Per-command wall-clock limit, including contract checks; finite and > 0.
+  timeout_sec: 600
+  # String overrides merged into the inherited process environment. Inline or
+  # indented mappings are supported (for example env: {APP_MODE: test}).
+  env: {}
+# Cover affected behavior and risk boundaries at the lowest effective level.
+# Reuse existing tests or current coverage reports; group related cases/gaps.
+# Only applicable tags are required, without a full category matrix per change.
+# Security, data, concurrency, and recovery paths retain explicit failure,
+# boundary, and invariant evidence or concrete gaps. See test-design-rules.md.
+# Scalars are single-line; list fields use inline quoted strings.
+coverage:
+  - id: T-001
+    change_ids: ["CHG-example"]
+    design_source: "design.md File-Level Interfaces / ExampleStore.load"
+    target: "ExampleStore.load: missing key branch"
+    case_types: ["normal", "boundary"]
+    element_types: ["parameter-domain"]
+    level: unit
+    status: covered
+    test: "tests/unit/example-module/test_store.py::test_missing_key"
+    step_id: example-unit
+    assertion: "missing key returns None without creating a record"
+# Non-covered records use status: gap/manual/disabled/not-applicable and a concrete reason.
+# Manual/disabled records may inherit the matching level's reason instead of repeating it.
+# Copy other confirmed proposal cases/gaps and their tags; do not design new cases here.
+levels:
+  unit:
+    mode: enabled
+    summary: core logic and submodule unit tests
+    test_targets:
+      - tests/unit/example-module
+    preconditions:
+      tools: []
+      env: []
+      services: []
+      notes: []
+    steps:
+      - id: example-unit
+        name: run unit tests
+        change_ids: ["CHG-example"]
+        run: ["<tool>", "<args>"]
+
+  dv:
+    mode: enabled
+    summary: single-module runnable verification
+    test_targets:
+      - tests/dv/example-module
+    preconditions:
+      tools: []
+      env: []
+      services: []
+      notes: []
+    steps:
+      - id: example-dv
+        name: run dv tests
+        change_ids: ["CHG-example"]
+        run: ["<tool>", "<args>"]
+
+  integration:
+    mode: enabled
+    summary: neighbor-module integration verification
+    test_targets:
+      - tests/integration/example-module
+    preconditions:
+      tools: []
+      env: []
+      services: []
+      notes: []
+    steps:
+      - id: example-integration
+        name: run integration tests
+        change_ids: ["CHG-example"]
+        run: ["<tool>", "<args>"]

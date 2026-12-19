@@ -1,0 +1,19 @@
+[package]
+name = "tls-wasm"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+p256 = { version = "0.13", default-features = false, features = ["arithmetic", "pkcs8", "alloc"] }
+rustls = { version = "0.23.48", default-features = false, features = ["std", "ring"] }
+wasm-bindgen = "=0.2.130"
+zeroize = "1"
+
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# ring draws randomness from Web Crypto. UnixTime must use the browser clock.
+ring = { version = "0.17.14", features = ["wasm32_unknown_unknown_js"] }
+rustls-pki-types = { version = "1.16", features = ["web"] }

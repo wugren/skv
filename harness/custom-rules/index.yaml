@@ -1,0 +1,16 @@
+schema_version: 1
+rules:
+  - id: ssh-agent-trust-boundaries
+    file: harness/custom-rules/ssh-agent-trust-boundaries.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [ssh-agent, vault, gateway, signing, key-management, auth, authentication, authorization, encryption, protocol, security, secret, storage, audit, deployment]
+    path_patterns: ["docs/远程签名SSH-Agent实现方案.md"]
+  - id: console-prototype
+    file: harness/custom-rules/console-prototype.md
+    activation: trigger
+    tiers: [standard, high-risk]
+    stages: [general, proposal, design, implementation, testing, acceptance]
+    triggers: [console, frontend, ui, ui-workflow, accessibility]
+    path_patterns: ["docs/ssh-agent-console.html", "tests/test_console_smoke.py"]

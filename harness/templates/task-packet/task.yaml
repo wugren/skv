@@ -1,0 +1,60 @@
+schema_version: 1
+
+# Every task creates this manifest plus proposal.md before user confirmation.
+# Replace pending with the user-confirmed standard or high-risk tier.
+workflow_tier: pending
+
+# Canonical task identity. Other task artifacts reference this file instead of
+# asking agents to repeat these values on checker command lines.
+version: __HARNESS_VERSION__
+packet_module: ssh-agent
+task_name: 001-example-task
+stage: proposal
+
+# proposal is common to every tier. Standard uses the completion report and
+# change record; design/testing/acceptance artifacts are for high-risk. This
+# packet lives under .harness/tasks/<version>/modules/. Artifact paths are
+# packet-relative unless they start with .harness/, which denotes a
+# repository-relative Harness path.
+proposal: proposal.md
+# Standard tasks close through this lightweight acceptance report.
+# Standard additionally sets change_record to .harness/changes/<change>.md.
+completion_report: completion-report.md
+change_record:
+design: design.md
+testing: testing.md
+testplan: testplan.yaml
+# Optional versioned module exception; see testing-doc-rules.md. The rule and
+# testing.md replace plan/run evidence only for confirmed non-automated cases.
+# testplan_exception: harness/custom-rules/manual-testing.md
+acceptance_report: acceptance-report.md
+risk_profile: risk-profile.yaml
+# Machine-owned durable completion receipts for high-risk stages. Create
+# and update this file only through task-transition.py.
+lifecycle_state: lifecycle.json
+
+# Canonical changed-path evidence. Confirmed standard tasks generate it
+# from the required working-tree baseline at completion. High-risk stages use
+# the same mechanism when their active flow requires it. Capture copies only
+# tracked files already dirty before the task and existing eligible untracked
+# files; harness/, .harness/, docs/, and ignored paths are excluded. It is evidence, not filesystem
+# authorization.
+changed_paths_file: .harness/evidence/__HARNESS_VERSION__/stage-scope/001-example-task.paths
+# On standard confirmation, set the required canonical value to
+# .harness/baselines/<version>/<task-name>-delivery/manifest.json. Leave blank
+# for high-risk unless that stage needs a selected-file comparison baseline.
+baseline_manifest:
+
+# Additional production/build dependency paths or patterns that must invalidate
+# delivery receipts when changed. Scope Paths below are always included; unrelated
+# modules are excluded. Declare dependencies even when no testing stage is needed.
+delivery_dependencies: []
+
+# Scope is bound per change and target module. The task's seven risk/trigger
+# judgments live only in risk-profile.yaml. Cross-project packets use
+# packet_module: globals and add one or more concrete targets here.
+changes:
+  - id: CHG-example
+    target_module: ssh-agent
+    scope_paths: ["docs/ssh-agent-console.html"]
+    changed_paths_file:

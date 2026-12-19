@@ -1,0 +1,51 @@
+# Acceptance Defect-Discovery Gate
+
+High-risk acceptance independently tries to falsify delivery correctness. Search for counterexamples to requested behavior; process closure, document agreement, and passing tests are supporting evidence, never proof. Standard uses [proportional review](task-entry-gate-rules.md#tier-default-flows).
+
+## Static Analysis Only
+Inspect current requirements, design, production/test code, callers/dependencies, and existing artifacts. Do not execute tests/builds/application code, start services, or make runtime probes. Read-only source, fingerprint, lifecycle, and report checks are allowed only if they do not invoke runtime verification. Missing/invalid evidence returns to testing; proposal/test-design corrections follow [Decision And Routing](#decision-and-routing).
+
+## Independence And Review Order
+Use a separate subagent who did not implement or test under [Task Execution Rules](task-execution-rules.md#high-risk-stage-subtasks). Inspect primary sources before adopting summaries or prior conclusions. Generate failure hypotheses, search beyond changed lines where callers/state/interfaces expose defects, then record findings/categories before result selection. Check document consistency/lifecycle secondarily. Unavailable independent review is a blocker.
+
+For reviewed `refresh-documentation` follow-up, inspect the explanatory diff, checks, retained hashes/run validity, and consistency with unchanged requirements/code/tests. Retain unaffected category evidence; update findings/consistency/conclusion without replaying implementation review. Material/uncertain impact uses normal owning-stage return.
+
+Every documentation amendment remains pending until `## Documentation Refresh Review` covers its exact `review_id` and repository-relative `document` from owner-receipt `documentation_reviews` in `lifecycle.json`, with concrete `evidence` and `status: pass`. Retain prior rows; generic review statements or an unchanged accepted report cannot renew acceptance.
+
+## Required Defect-Discovery Categories
+Exactly one row per category. `requirement-and-behavior` and `test-adequacy` always apply. Others need concrete task-specific reasons for `not-applicable`; “no change”, “not relevant”, and “tests pass” are insufficient.
+
+| Category | Inspect for |
+|----------|-------------|
+| `requirement-and-behavior` | ambiguity, contradiction, missing/unintended behavior, invalid acceptance/non-goal boundaries, unnecessary changes to existing implementations |
+| `logic-and-control-flow` | wrong conditions/algorithms/branches, off-by-one, invalid assumptions, progress/termination failures |
+| `boundary-and-input` | empty/extreme/malformed inputs, numeric/encoding limits, validation order, trust boundaries |
+| `state-and-data-integrity` | illegal/partial transitions, ownership, stale/corrupt data, transaction boundaries, duplicate effects, idempotency |
+| `error-handling-and-recovery` | swallowed/misclassified errors, fallback/rollback, timeout/cancellation/backpressure, partial failure/recovery |
+| `resource-lifetime-and-cleanup` | memory/files/sockets/tasks/threads/locks/timers/handles across success, failure, timeout/cancellation |
+| `concurrency-and-ordering` | races/deadlocks, lock order, lost wakeups, atomicity/visibility, starvation, reentrancy |
+| `interface-and-compatibility` | exported behavior, consumer assumptions, API/wire/runtime contracts, migration/caller compatibility |
+| `security-and-capacity` | auth, injection, secrets, deserialization, traversal, amplification, unbounded resource use |
+| `test-adequacy` | ability to expose relevant normal/boundary/negative/error/lifecycle/concurrency/compatibility/cross-module failures |
+
+Documentation/non-runtime tasks use the same categories: inspect accuracy, downstream interpretation, examples, compatibility, and validation; explain truly inapplicable runtime categories specifically.
+
+## Evidence Standard
+Name concrete source paths, symbols/call paths, test assertions, existing observations, or requirement sections. “Reviewed code”, “looks correct”, and checker status are not defect evidence. Tests support a category only after inspecting what they exercise.
+
+Reuse valid task-scoped runs under [Unified Test Entry Rules](unified-test-entry-rules.md#execution-contract), citing artifact paths/input-validity checks. Stale, overly broad, assertion-weak, or missing evidence is a testing finding. Runtime investigation stays in testing; new case design requires proposal confirmation. Report checkers enforce coverage/shape, not exhaustive defect discovery or functional correctness.
+
+## Requirement And Document Review
+Every task `change_id` needs requirement coverage tied to concrete implementation evidence. Read supplied issue behavior/acceptance conditions directly; internally consistent documents/code/tests that narrow that outcome cannot pass. Inspect whether design is sound as well as followed, and whether testing sources agree with delivery and can detect defects. Shared invalid assumptions cannot be accepted merely because sources agree. With no designed tests, assess validation adequacy without requiring a skipped testing receipt/plan/run.
+
+For adjustments to an existing implementation, acceptance MUST review whether changes are necessary to satisfy the task requirements. Identify avoidable structural changes, abstractions, refactoring, and unrelated edits under `requirement-and-behavior`, citing concrete changes and why they are unnecessary. Findings require `needs changes` and return to the responsible design or implementation stage under [Decision And Routing](#decision-and-routing).
+
+## Decision And Routing
+- Any `proposal.md` problem, including confirmed test design, first records a blocking requirement finding and `rejected`. Explain the problem/proposed correction and wait for explicit user confirmation; do not edit proposal, complete, or automatically return.
+- Otherwise, in-scope defects yield `needs changes`: design defects → design; missing behavior/production defects against adequate sources → implementation; weak/missing/stale/inconsistent test code/docs/wiring/metadata/evidence for confirmed cases → testing. These repairs need no new approval. Misimplemented assertions are testing defects; changing confirmed expectations is a proposal finding.
+- Pure explanatory design corrections may use `refresh-documentation` under [Corrections and Stops](task-execution-rules.md#corrections-and-stops); testing-document findings always return to testing. Acceptance itself does not repair stage artifacts.
+- `accepted` requires every category passing or concretely not-applicable, every change covered, no blocking findings, and consistency passing for present sources and documentation amendments.
+- Also use `rejected` for abandonment/re-scope or an invalid baseline requiring a user decision. Keep unfinished state until resolved.
+
+## Report
+Write severity-ordered findings with owning stage (`requirement`, `design`, `implementation`, `testing`), then change coverage and the complete category table, applicable document consistency, and one conclusion (result/reason/next action). Cite finding IDs instead of duplicating them. A review-mode declaration is not independence evidence. `acceptance-report-check.py` validates structure/consistency only.

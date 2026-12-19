@@ -1,0 +1,58 @@
+[package]
+name = "skv-server"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rsa = { version = "0.10", features = ["pkcs1v15"] }
+crypto-primes = { version = "0.7", default-features = false }
+tls-server = { path = "../tls-server" }
+tokio-tungstenite = "0.29"
+async-trait = "0.1"
+clap = { version = "4", features = ["derive"] }
+futures-util = "0.3"
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "3.1.0", default-features = false, features = ["deserialize"] }
+serde_json = "1"
+aes-gcm = "0.10"
+aes-gcm-siv = "0.11"
+argon2 = { version = "0.5", features = ["zeroize"] }
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+ed25519-dalek = { version = "2.2", features = ["pem", "pkcs8", "zeroize"] }
+getrandom = "0.2"
+hkdf = "0.12"
+hmac = "0.12"
+http = "1"
+http-body-util = "0.1"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
+log = { version = "0.4", features = ["std"] }
+minicbor = { version = "0.26", features = ["alloc", "std"] }
+p256 = { version = "0.13", default-features = false, features = ["ecdh", "ecdsa", "std"] }
+sha2 = "0.10"
+sfo-account = { version = "=0.2.2", default-features = false, features = ["login"] }
+sfo-http = { version = "=0.9.0", features = ["hyper"] }
+sfo-log = "=0.1.7"
+sqlx = { version = "0.8.6", default-features = false, features = ["runtime-tokio", "sqlite"] }
+subtle = "2.6"
+tokio = { version = "1", features = ["io-util", "net", "rt", "sync", "time"] }
+zeroize = { version = "1.8", features = ["serde"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tls-wasm = { path = "../tls-wasm" }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Threading",
+] }
