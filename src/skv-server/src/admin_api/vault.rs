@@ -25,6 +25,68 @@ const AUDIT_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500)
 
 type Failure = (StatusCode, Value);
 
+// Only newly chosen secrets have to meet the policy. Existing secrets must
+// remain usable byte-for-byte for unlock, confirmation and restore.
+pub(super) fn valid_new_passphrase(text: &str) -> bool {
+    text.chars().take(10).count() == 10
+        && text.bytes().any(|b| b.is_ascii_uppercase())
+        && text.bytes().any(|b| b.is_ascii_lowercase())
+        && text.bytes().any(|b| b.is_ascii_digit())
+        && text.bytes().any(|b| b.is_ascii_punctuation())
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BackupRequest {
+    passphrase: Zeroizing<String>,
+    backup_passphrase: Zeroizing<String>,
+}
+
+pub(super) struct ConfirmedBackup {
+    passphrase: LocalSecret,
+    passphrase_bytes: usize,
+}
+
+// A restore sends the raw UTF-8 passphrase and package in one transfer.
+// Match tls_server::transfer::MAX_UPLOAD, independently of the JSON offer size.
+pub(super) fn fits_restore_upload(passphrase_bytes: usize, package_bytes: usize) -> bool {
+    passphrase_bytes.saturating_add(package_bytes) <= 48 * 1024 * 1024
+}
+
+pub(super) async fn confirm_backup(
+    vault: &Arc<VaultSession>,
+    meta: Zeroizing<Vec<u8>>,
+) -> Result<ConfirmedBackup, Failure> {
+    let invalid = || failure(StatusCode::BAD_REQUEST);
+    // serde also accepts positional arrays for structs. Require named fields.
+    if meta.iter().find(|b| !b.is_ascii_whitespace()) != Some(&b'{') {
+        return Err(invalid());
+    }
+    let mut body: BackupRequest = serde_json::from_slice(&meta).map_err(|_| invalid())?;
+    drop(meta);
+    if !(1..=1024).contains(&body.passphrase.len())
+        || !valid_new_passphrase(&body.backup_passphrase)
+    {
+        return Err(invalid());
+    }
+    let original = LocalSecret::new(std::mem::take(&mut *body.passphrase).into_bytes());
+    let session = vault.clone();
+    tokio::task::spawn_blocking(move || session.confirm(original))
+        .await
+        .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?
+        .map_err(|error| match error {
+            VaultUnlockError::Conflict(state) => locked_failure(state),
+            VaultUnlockError::TooManyAttempts => failure(StatusCode::TOO_MANY_REQUESTS),
+            VaultUnlockError::Key(KeyError::InvalidCredential) => invalid(),
+            VaultUnlockError::Key(_) => failure(StatusCode::SERVICE_UNAVAILABLE),
+        })?;
+    let bytes = std::mem::take(&mut *body.backup_passphrase).into_bytes();
+    Ok(ConfirmedBackup {
+        passphrase_bytes: bytes.len(),
+        passphrase: LocalSecret::new(bytes),
+    })
+}
+
 fn failure(status: StatusCode) -> Failure {
     (status, json!({"error": status.canonical_reason()}))
 }
@@ -134,6 +196,12 @@ pub(super) async fn submit(
         }
         Err(VaultUnlockError::Key(error)) => {
             let _ = record_audit(&storage.audit, &identity, AuditAction::VaultUnlockFailed).await;
+            if matches!(error, KeyError::MemoryProtection) {
+                return Err((
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    json!({"code": "MEMORY_PROTECTION_FAILED"}),
+                ));
+            }
             Err(failure(vault_status(error)))
         }
     }
@@ -143,7 +211,7 @@ pub(super) async fn backup(
     identity: AdminIdentity,
     storage: &Arc<ServiceStorage>,
     vault: &Arc<VaultSession>,
-    passphrase: LocalSecret,
+    ConfirmedBackup { passphrase, passphrase_bytes }: ConfirmedBackup,
 ) -> Result<Vec<u8>, Failure> {
     let session = vault.clone();
     let exported = tokio::task::spawn_blocking(move || {
@@ -151,6 +219,9 @@ pub(super) async fn backup(
     })
     .await
     .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))??;
+    if !fits_restore_upload(passphrase_bytes, exported.len()) {
+        return Err(failure(StatusCode::PAYLOAD_TOO_LARGE));
+    }
     if !record_audit(&storage.audit, &identity, AuditAction::VaultBackup).await {
         return Err(failure(StatusCode::SERVICE_UNAVAILABLE));
     }

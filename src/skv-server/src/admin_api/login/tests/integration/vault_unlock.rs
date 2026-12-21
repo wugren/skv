@@ -3,7 +3,7 @@ use super::*;
 use crate::audit::AuditAction;
 
 const VAULT_BASE: &str = "/api/admin/v1/vault";
-const PASSWORD_VAULT: &str = "synthetic-vault-passphrase";
+const PASSWORD_VAULT: &str = "Synthetic-vault-1passphrase";
 
 async fn vault_state(service: &Service, pair: &Value) -> String {
     let response = service
@@ -69,14 +69,19 @@ async fn init_vault(service: &Service, pair: &Value) {
 
 #[tokio::test]
 async fn t004_passphrase_limits() {
-    for passphrase in ["~".to_string(), format!("{}密码", "a".repeat(1018))] {
+    for passphrase in ["Aa1!密码abcd".to_string(), format!("Aa1!{}密码", "a".repeat(1014))] {
         let dir = Arc::new(tempfile::tempdir().unwrap());
         let service = Service::start_private_vault_in(dir.clone(), 20, true).await;
         let pair = service.login(true).await;
         let mut channel = Channel::connect(&service.url, &pair).await.unwrap();
         for invalid in [
             json!(""),
-            json!(format!("{}密码", "a".repeat(1019))),
+            json!(format!("Aa1!{}密码", "a".repeat(1015))),
+            json!("Aa1!short"),
+            json!("no-uppercase-123"),
+            json!("NO-LOWERCASE-123"),
+            json!("No-digits-here"),
+            json!("No punctuation 123"),
             json!(null),
             json!({"passphrase": "invalid"}),
         ] {
@@ -256,12 +261,12 @@ async fn t004_operation_binding_and_concurrent_initialize() {
     assert_eq!(body["state"], "uninitialized");
 
     let (result_a, result_b) = tokio::join!(
-        a.request("vault.initialize", json!("passphrase-a")),
-        b.request("vault.initialize", json!("passphrase-b")),
+        a.request("vault.initialize", json!("Passphrase-1a")),
+        b.request("vault.initialize", json!("Passphrase-1b")),
     );
     let (winner, loser) = match (result_a.0, result_b.0) {
-        (StatusCode::OK, StatusCode::CONFLICT) => ("passphrase-a", "passphrase-b"),
-        (StatusCode::CONFLICT, StatusCode::OK) => ("passphrase-b", "passphrase-a"),
+        (StatusCode::OK, StatusCode::CONFLICT) => ("Passphrase-1a", "Passphrase-1b"),
+        (StatusCode::CONFLICT, StatusCode::OK) => ("Passphrase-1b", "Passphrase-1a"),
         statuses => panic!("expected one winner and one conflict, got {statuses:?}"),
     };
     assert_eq!(result_a.1["state"], "unlocked");

@@ -23,7 +23,7 @@ REQUIRED = {
         "proof_public_key",
         "X-SKV-Refresh-Nonce",
         "/api/admin/v1/secure-channel",
-        "operation_completed", "vault.backup", "vault.restore", "已移除", "32 MiB",
+        "operation_completed", "vault.backup.v2", "vault.restore", "已移除", "32 MiB",
     ],
     "src/skv-server/src/account/contract.rs": [
         "login_nonce",
@@ -35,7 +35,7 @@ REQUIRED = {
         "skv-refresh-v1",
     ],
     "src/skv-server/src/admin_api/channel.rs": [
-        "vault.initialize", "vault.unlock", "vault.backup", "vault.restore", "self.identity(session)",
+        "vault.initialize", "vault.unlock", "vault.backup.v2", "vault.restore", "self.identity(session)",
     ],
     "src/skv-server/src/transport_http.rs": ["/api/admin/v1/secure-channel"],
     "src/tls-wasm/js/secure-channel.js": ["SecureChannel", "TlsClient", "async transfer("],
@@ -43,6 +43,7 @@ REQUIRED = {
 }
 
 FORBIDDEN = [
+    (re.compile(r"\bvault\.backup\b(?!\.v2\b)"), "retired single-passphrase backup"),
     (re.compile(r"/vault/(?:backups|restores)\b|struct\s+(?:BackupBody|RestoreBody)\b"), "retired vault POST"),
     (re.compile(r"skv-unlock-v1|/vault/unlock(?:/challenges)?|/unlock/challenges|ChallengeService|open_envelope"), "retired unlock transport"),
     (re.compile(r'"timestamp"\s*:\s*0\b'), "legacy timestamp zero login payload"),
@@ -63,6 +64,7 @@ SCAN_GLOBS = [
     "src/skv-server/tests/**/*.rs",
     "src/skv-server/tests/*.mjs",
     "tests/*.mjs",
+    "tests/*.cjs",
     "src/skv-server/src/admin_api/vault/*.rs",
     "src/skv-server/src/key_management/session.rs",
     "docs/modules/ssh-agent.md",
@@ -84,6 +86,8 @@ def main() -> int:
     for path in scanned:
         text = path.read_text(encoding="utf-8")
         relative = path.relative_to(ROOT).as_posix()
+        if relative.endswith("/integration/vault.rs"):
+            text = re.sub(r"(?ms)^async fn t058_retired_backup\b.*?^}", "", text)
         if relative.endswith("/integration/vault_unlock.rs"):
             # Only this negative case may send the removed requests.
             text = re.sub(r"(?ms)^async fn t005_retired_routes\b.*?^}", "", text)

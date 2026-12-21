@@ -160,6 +160,8 @@ impl VaultSession {
         };
         let store = match opened {
             Ok(store) => store,
+            // A host resource error must not spend (or reset) the credential budget.
+            Err(error @ KeyError::MemoryProtection) => return Err(VaultUnlockError::Key(error)),
             Err(error) => {
                 if gate.window_start.is_none() {
                     gate.window_start = Some(now);

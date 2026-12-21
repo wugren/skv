@@ -73,6 +73,107 @@ fn private_directory() -> PrivateDirectory {
 }
 
 #[test]
+fn t058_unit_master_failure_and_release_order() {
+    use crate::key_management::memory::{LockedMaster, probe::{EVENTS, Event::*, FAILURE, Failure}};
+
+    for (failure, expected) in [
+        (Some(Failure::Allocate), vec![]),
+        (Some(Failure::Protect), vec![Released(true)]),
+        (None, vec![Wiped(true), Unlocked(true), Released(true)]),
+    ] {
+        EVENTS.set(Some(Vec::new()));
+        FAILURE.set(failure);
+        let result = LockedMaster::new(zeroize::Zeroizing::new([0xa5; 32]));
+        FAILURE.set(None);
+        if failure.is_some() {
+            assert!(matches!(result, Err(KeyError::MemoryProtection)));
+        } else {
+            let master = result.unwrap();
+            assert!(master.iter().all(|byte| *byte == 0xa5));
+            drop(master);
+        }
+        assert_eq!(EVENTS.take().unwrap(), expected);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn t058_dv_windows_locked_master_and_retry() {
+    use crate::key_management::{
+        VaultAccessError, VaultState, VaultUnlockError, memory::probe::{FAILURE, Failure},
+    };
+    use windows_sys::Win32::System::{
+        ProcessStatus::{K32QueryWorkingSetEx, PSAPI_WORKING_SET_EX_INFORMATION},
+        Threading::GetCurrentProcess,
+    };
+
+    fn assert_locked(store: &KeyStore) {
+        let mut page = PSAPI_WORKING_SET_EX_INFORMATION {
+            VirtualAddress: store.secrets.master.as_ptr().cast_mut().cast(),
+            ..Default::default()
+        };
+        // SAFETY: query a live page in this process using one writable status record.
+        let flags = unsafe {
+            assert_ne!(K32QueryWorkingSetEx(
+                GetCurrentProcess(), std::ptr::from_mut(&mut page).cast(),
+                size_of::<PSAPI_WORKING_SET_EX_INFORMATION>() as u32,
+            ), 0);
+            page.VirtualAttributes.Flags
+        };
+        // PSAPI_WORKING_SET_EX_BLOCK, Valid at bit 0 and Locked at bit 22.
+        assert_ne!(flags & 1, 0);
+        assert_ne!(flags & (1 << 22), 0);
+    }
+
+    let dir = private_directory();
+    let path = dir.path().join("vault.skv");
+    let kdf = KdfParams::from_memory_kib(1024).unwrap();
+    let mut key: Option<KeyInfo> = None;
+    for (operation, before) in [
+        (VaultUnlockOperation::Initialize, VaultState::Uninitialized),
+        (VaultUnlockOperation::Unlock, VaultState::Locked),
+    ] {
+        let session = VaultSession::new(path.clone(), kdf);
+        let original = fs::read(&path).ok();
+        assert_eq!(session.state(), before);
+        // Resource failures must permit immediate retry even at the credential limit.
+        for _ in 0..5 {
+            FAILURE.set(Some(Failure::Protect));
+            let result = session.submit(operation, secret());
+            FAILURE.set(None);
+            assert!(matches!(result, Err(VaultUnlockError::Key(KeyError::MemoryProtection))));
+            assert_eq!(session.state(), before);
+            assert!(matches!(session.with_store(|_| Ok(())), Err(VaultAccessError::Locked(s)) if s == before));
+            assert!(fs::read(&path).ok() == original);
+        }
+        assert_eq!(session.submit(operation, secret()).unwrap(), VaultState::Unlocked);
+        session.with_store(|store| {
+            assert_locked(store);
+            if key.is_none() {
+                key = Some(store.create_key(KeyAlgorithm::Ed25519, NewKeyMetadata {
+                    alias: "synthetic".into(), comment: None,
+                })?);
+            }
+            Ok(())
+        }).unwrap();
+        let info = key.as_ref().unwrap();
+        let public = info.public_key.strip_prefix(b"\0\0\0\x0bssh-ed25519\0\0\0\x20").unwrap();
+        let verifying = ed25519_dalek::VerifyingKey::from_bytes(public.try_into().unwrap()).unwrap();
+        for message in [b"first".as_slice(), b"second", b"third"] {
+            let proof = session.with_store(|store| {
+                assert_locked(store);
+                let signature = store.sign(info.id, SshSignatureAlgorithm::Ed25519, message)?;
+                assert_locked(store);
+                Ok(signature)
+            }).unwrap();
+            let raw = proof.0.strip_prefix(b"\0\0\0\x0bssh-ed25519\0\0\0\x40").unwrap();
+            verifying.verify_strict(message, &ed25519_dalek::Signature::from_slice(raw).unwrap()).unwrap();
+            assert_eq!(session.state(), VaultState::Unlocked);
+        }
+    }
+}
+
+#[test]
 fn t01_round_trip() {
     let dir = private_directory();
     let path = dir.path().join("vault.skv");

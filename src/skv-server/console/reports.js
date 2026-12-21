@@ -1,4 +1,4 @@
-import { api, details, dialog, esc, field, fmt, list, pill, select, toast } from './ui.js';
+import { api, details, dialog, esc, field, fmt, list, localDateTime, pill, readLocalDateTime, select, toast } from './ui.js';
 
 const reasons = {
   vault_unavailable: '密钥库不可用',
@@ -119,36 +119,226 @@ const outcomes = { success: '成功', denied: '拒绝', error: '失败' };
 const signingModes = { bound: '绑定', unbound: '未绑定' };
 const failureCodes = { access_denied: '访问被拒绝', key_unavailable: '密钥不可用', service_failure: '服务故障' };
 
-function localTime(ms) {
-  const date = new Date(ms);
-  if (!Number.isFinite(date.getTime())) return '';
-  return new Date(ms - date.getTimezoneOffset() * 60000).toISOString().slice(0, 23);
+const presets = {
+  '1d': '最近 1 天', '3d': '最近 3 天', '7d': '最近 7 天',
+  '1m': '最近 1 个月', '3m': '最近 3 个月', custom: '自定义',
+};
+
+function recentRange(preset) {
+  // The upper bound is exclusive. Include the current second.
+  const end = (Math.floor(Date.now() / 1000) + 1) * 1000;
+  const count = parseInt(preset, 10);
+  if (preset.endsWith('d')) return {from_ms: end - count * 86400000, to_ms: end};
+  const start = new Date(end);
+  const month = start.getMonth() - count;
+  const lastDay = new Date(start.getFullYear(), month + 1, 0).getDate();
+  start.setMonth(month, Math.min(start.getDate(), lastDay));
+  return {from_ms: start.getTime(), to_ms: end};
 }
 
-function signQuery(formData) {
-  const query = new URLSearchParams(formData);
-  const from = Date.parse(query.get('from_ms'));
-  const to = Date.parse(query.get('to_ms'));
-  if (!(from >= 0 && to > from)) throw new Error('请选择有效时间范围，结束时间须晚于开始时间。');
-  query.set('from_ms', from);
-  query.set('to_ms', to);
-  return query;
+function validateRange({from_ms, to_ms}) {
+  if (!(from_ms >= 0 && to_ms > from_ms && localDateTime(to_ms))) {
+    throw new Error('请选择有效时间范围，结束时间须晚于开始时间。');
+  }
 }
 
-async function showLog(button) {
+function rangeControls() {
+  return `<div class="log-range" role="group" aria-label="时间范围">
+    <span>时间范围</span><div class="range-presets">
+      ${Object.entries(presets).map(([id, label]) =>
+        `<button type="button" class="btn" data-range="${id}"${id === 'custom' ? ' aria-haspopup="dialog"' : ''}>${label}</button>`
+      ).join('')}
+    </div><span class="range-summary" hidden></span>
+  </div>`;
+}
+
+function rangeDialog(range, apply) {
+  const draft = new FormData();
+  const defaults = recentRange('1d');
+  const bounds = {from_ms: '开始时间', to_ms: '结束时间'};
+  for (const name of Object.keys(bounds)) {
+    const [day, time] = (localDateTime(range[name]) || localDateTime(defaults[name])).split(' ');
+    draft.set(name, day);
+    draft.set(name + '_time', time);
+  }
+  const options = (count, label) => Array.from({length: count}, (_, i) => label(i)).join('');
+  const modal = dialog('自定义时间范围', `
+    <div class="range-bounds">${Object.entries(bounds).map(([name, label]) =>
+      `<button type="button" data-bound="${name}"><span>${label}</span><strong></strong></button>`
+    ).join('')}</div>
+    <div class="range-picker">
+      <div class="range-calendar">
+        <div class="range-nav">
+          <button type="button" aria-label="上个月" data-step="-1">‹</button>
+          <select aria-label="年"></select>
+          <select aria-label="月">${options(12, i => `<option value="${i + 1}">${i + 1} 月</option>`)}</select>
+          <button type="button" aria-label="下个月" data-step="1">›</button>
+        </div>
+        <div class="range-days" role="group" aria-label="日期"></div>
+      </div>
+      <div class="range-time">${['时', '分', '秒'].map((unit, i) => `
+        <label><span>${unit}</span><select size="7" aria-label="${unit}">
+          ${options(i ? 60 : 24, n => `<option>${String(n).padStart(2, '0')}</option>`)}
+        </select></label>`).join('')}</div>
+    </div>
+    <p class="muted">本地时间，含开始时刻，不含结束时刻。</p>`, {
+    submit: '确认',
+    onSubmit() {
+      const next = {};
+      for (const name of Object.keys(bounds)) {
+        const text = draft.get(name) + ' ' + draft.get(name + '_time');
+        // Keep the same occurrence of a repeated local hour for an unchanged endpoint.
+        next[name] = text === localDateTime(range[name])
+          ? Math.floor(range[name] / 1000) * 1000 : readLocalDateTime(draft, name);
+      }
+      validateRange(next);
+      apply('custom', next);
+    },
+  });
+  modal.className = 'range-dialog';
+  const tabs = modal.querySelectorAll('[data-bound]');
+  const clock = [...modal.querySelectorAll('.range-time select')];
+  const [year, month] = modal.querySelectorAll('.range-nav select');
+  const days = modal.querySelector('.range-days');
+  const today = localDateTime(Date.now()).split(' ')[0];
+  let active;
+
+  function showBounds() {
+    for (const tab of tabs) {
+      const name = tab.dataset.bound;
+      tab.setAttribute('aria-pressed', name === active);
+      tab.querySelector('strong').textContent = draft.get(name) + ' ' + draft.get(name + '_time');
+    }
+  }
+
+  // UTC arithmetic here counts calendar days only, independent of local daylight saving.
+  function showMonth(y, m, focusDay) {
+    const first = new Date(Date.UTC(y, m, 1));
+    y = first.getUTCFullYear();
+    m = first.getUTCMonth();
+    if (y < 1969 || y > 9999) return;
+    year.value = y;
+    if (!year.value) {
+      const base = Math.max(1969, Math.min(y - 60, 9900));
+      year.innerHTML = options(100, i => `<option value="${base + i}">${base + i} 年</option>`);
+      year.value = y;
+    }
+    month.value = m + 1;
+    const offset = (first.getUTCDay() + 6) % 7;
+    const count = new Date(Date.UTC(y, m + 1, 0)).getUTCDate();
+    const prefix = first.toISOString().slice(0, 8);
+    const from = draft.get('from_ms');
+    const to = draft.get('to_ms');
+    const selected = draft.get(active);
+    const tabDay = focusDay ?? (selected.startsWith(prefix) ? Number(selected.slice(-2)) : 1);
+    days.innerHTML = [...'一二三四五六日'].map(day => `<span>${day}</span>`).join('') +
+      options(42, i => {
+        const n = i - offset + 1;
+        if (n < 1 || n > count) return '<span></span>';
+        const day = prefix + String(n).padStart(2, '0');
+        const style = day === from || day === to ? 'endpoint' : day > from && day < to ? 'in-range' : '';
+        return `<button type="button" class="${style}" data-date="${day}" aria-label="${day}"
+          tabindex="${n === tabDay ? 0 : -1}" aria-pressed="${day === selected}"${day === today ? ' aria-current="date"' : ''}>${n}</button>`;
+      });
+    if (focusDay) days.querySelector('[tabindex="0"]').focus();
+  }
+
+  for (const tab of tabs) {
+    tab.onclick = () => {
+      active = tab.dataset.bound;
+      showBounds();
+      const [y, m] = draft.get(active).split('-').map(Number);
+      showMonth(y, m - 1);
+      const parts = draft.get(active + '_time').split(':');
+      clock.forEach((select, i) => {
+        select.value = parts[i];
+        const row = select.scrollHeight / select.options.length;
+        select.scrollTop = (select.selectedIndex + 0.5) * row - select.clientHeight / 2;
+      });
+    };
+  }
+  for (const control of clock) {
+    control.onchange = () => {
+      draft.set(active + '_time', clock.map(select => select.value).join(':'));
+      showBounds();
+    };
+  }
+  year.onchange = month.onchange = () => showMonth(Number(year.value), month.value - 1);
+  for (const arrow of modal.querySelectorAll('[data-step]')) {
+    arrow.onclick = () => showMonth(Number(year.value), month.value - 1 + Number(arrow.dataset.step));
+  }
+  days.onclick = event => {
+    const day = event.target.dataset.date;
+    if (!day) return;
+    draft.set(active, day);
+    showBounds();
+    showMonth(Number(year.value), month.value - 1, Number(day.slice(-2)));
+  };
+  days.onkeydown = event => {
+    const step = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7}[event.key];
+    if (!step) return;
+    event.preventDefault();
+    const date = new Date(event.target.dataset.date);
+    date.setUTCDate(date.getUTCDate() + step);
+    showMonth(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate());
+  };
+  tabs[0].click();
+  tabs[0].focus();
+}
+
+async function loadClientNames(clients, table) {
+  const missing = new Set(clients.keys());
+  let cursor;
+  while (missing.size) {
+    let page;
+    try {
+      page = await api('/client-credentials?limit=200' + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+    } catch {
+      // Logs remain readable by ID if the credential store is unavailable.
+      return;
+    }
+    if (!table.isConnected || !Array.isArray(page?.credentials)) return;
+    for (const {client_id, label} of page.credentials) {
+      if (!missing.delete(client_id) || !label) continue;
+      const client = clients.get(client_id);
+      client.label = label;
+      for (const cell of client.cells) {
+        cell.textContent = label;
+        cell.nextElementSibling.classList.add('muted');
+      }
+      client.refresh?.();
+    }
+    if (!page.next_cursor || page.next_cursor === cursor) return;
+    cursor = page.next_cursor;
+  }
+}
+
+async function showLog(button, clients) {
   button.disabled = true;
   button.textContent = '加载中…';
   try {
     const row = await api(`/sign-logs/${encodeURIComponent(button.dataset.log)}`);
     if (!button.isConnected || document.querySelector('dialog[open]')) return;
-    dialog('签名日志详情', details([
-      ['日志 ID', row.log_id], ['时间', localTime(row.occurred_at_ms).replace('T', ' ')],
+    const client = clients.get(row.client_id);
+    const render = () => details([
+      ['日志 ID', row.log_id], ['时间', localDateTime(row.occurred_at_ms)],
       ['事件', row.event_kind], ['结果', outcomes[row.outcome] ?? row.outcome],
       ['原因', failureCodes[row.reason_code]], ['原因代码', row.reason_code],
-      ['客户端 ID', row.client_id], ['密钥 ID', row.key_id],
+      ['客户端名称', client?.label], ['客户端 ID', row.client_id],
+      ['密钥 ID', row.key_id],
       ['来源 IP', row.source_ip], ['耗时（ms）', row.duration_ms],
       ['签名模式', row.signing_mode ? (signingModes[row.signing_mode] ?? row.signing_mode) : ''],
-    ]), { drawer: true });
+    ]);
+    const modal = dialog('签名日志详情', render(), { drawer: true });
+    if (client && !client.label) {
+      const refresh = () => {
+        if (modal.open) modal.querySelector('section').innerHTML = render();
+      };
+      client.refresh = refresh;
+      modal.addEventListener('close', () => {
+        if (client.refresh === refresh) delete client.refresh;
+      }, {once: true});
+    }
   } catch (error) {
     if (button.isConnected) toast(error.message);
   } finally {
@@ -158,35 +348,74 @@ async function showLog(button) {
 }
 
 export function logs(root, params) {
-  const now = Date.now();
   const filters = new URLSearchParams(params);
-  for (const name of ['from_ms', 'to_ms']) {
-    if (filters.has(name)) filters.set(name, localTime(Number(filters.get(name))));
+  let preset = '1d';
+  let range = recentRange(preset);
+  for (const name of Object.keys(range)) {
+    const value = filters.get(name);
+    if (value == null) continue;
+    preset = 'custom';
+    range[name] = /^\d+$/.test(value) ? Number(value) : NaN;
   }
-  const time = (name, ms) => `<input type="datetime-local" name="${name}" required step="0.001" value="${localTime(ms)}">`;
   const id = name => `<input name="${name}" pattern="[0-9a-fA-F]{32}" placeholder="32 位十六进制" title="请输入 32 位十六进制 ID">`;
-  return list(root, filters, {
+  const loaded = list(root, filters, {
     path: '/sign-logs',
-    actions: '<span class="muted">当前服务尚未接入签名事件，仅显示诊断库已有记录。使用本地时间查询，不含结束时刻。</span>',
-    filters: field('开始时间', time('from_ms', now - 3600000)) + field('结束时间', time('to_ms', now))
+    actions: '<span class="muted">按本地时间查询，包含开始时刻，不含结束时刻。客户端显示当前名称，查不到名称时仅显示 ID。</span>',
+    filters: rangeControls()
       + field('结果', select('outcome', [['', '全部结果'], ...Object.entries(outcomes)]))
       + field('原因', select('reason_code', [['', '全部原因'], ...Object.entries(failureCodes)]))
       + field('客户端 ID', id('client_id')) + field('密钥 ID', id('key_id'))
       + field('来源 IP', '<input name="source_ip" placeholder="IPv4 或 IPv6">'),
-    query: signQuery,
-    render: data => table(['时间', '客户端 ID', '密钥 ID', '结果', '模式', '耗时（ms）', '来源 IP', '操作'], data.entries, row => `
-      <tr><td>${esc(fmt(row.occurred_at_ms / 1000))}</td>
-        <td class="mono">${esc(row.client_id)}</td><td class="mono">${esc(row.key_id)}</td>
+    query(fields, source) {
+      if (source === 'reset') preset = '1d';
+      if (preset !== 'custom' && source !== 'initial') range = recentRange(preset);
+      for (const button of root.querySelectorAll('[data-range]')) {
+        button.setAttribute('aria-pressed', button.dataset.range === preset);
+      }
+      const summary = root.querySelector('.range-summary');
+      summary.hidden = preset !== 'custom';
+      summary.textContent = [range.from_ms, range.to_ms].map(localDateTime).join(' 至 ');
+      validateRange(range);
+      // Keep exact link bounds until an explicit range change. list() freezes the cursor chain.
+      fields.set('from_ms', range.from_ms);
+      fields.set('to_ms', range.to_ms);
+      return fields;
+    },
+    render: data => table(['时间', '客户端名称 / ID', '密钥 ID', '结果', '模式', '耗时（ms）', '来源 IP', '操作'], data.entries, row => `
+      <tr><td>${esc(localDateTime(row.occurred_at_ms))}</td>
+        <td>${row.client_id ? `<strong data-client-name="${esc(row.client_id)}"></strong>` : ''}
+          <div class="mono">${esc(row.client_id)}</div></td><td class="mono">${esc(row.key_id)}</td>
         <td>${pill(outcomes[row.outcome] ?? row.outcome, row.outcome === 'success' ? 'ok' : row.outcome === 'denied' ? 'warn' : 'bad')}</td>
         <td>${esc(signingModes[row.signing_mode] ?? row.signing_mode ?? '')}</td>
         <td>${esc(row.duration_ms)}</td><td class="mono">${esc(row.source_ip)}</td>
         <td><button type="button" class="btn" data-log="${esc(row.log_id)}">详情</button></td></tr>`),
     bind(view) {
+      const clients = new Map();
+      for (const cell of view.querySelectorAll('[data-client-name]')) {
+        const id = cell.dataset.clientName;
+        if (!clients.has(id)) clients.set(id, {cells: []});
+        clients.get(id).cells.push(cell);
+      }
+      loadClientNames(clients, view.querySelector('table'));
       for (const button of view.querySelectorAll('[data-log]')) {
-        button.onclick = () => showLog(button);
+        button.onclick = () => showLog(button, clients);
       }
     },
   });
+  const form = root.querySelector('.filters');
+  function apply(id, next) {
+    preset = id;
+    if (next) range = next;
+    form.requestSubmit();
+  }
+  for (const button of form.querySelectorAll('[data-range]')) {
+    button.onclick = () => {
+      if (!form.reportValidity()) return;
+      if (button.dataset.range === 'custom') rangeDialog(range, apply);
+      else apply(button.dataset.range);
+    };
+  }
+  return loaded;
 }
 
 const auditActions = {

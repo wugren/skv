@@ -1,4 +1,4 @@
-import { api, copy, details, dialog, esc, field, fmt, list, openVaultUnlock, pill, renderVaultUnlock, select, toast, transferKey, transferVault } from './ui.js';
+import { api, copy, dateTimeField, details, dialog, esc, field, fmt, list, newPassphraseRule, openVaultUnlock, pill, readLocalDateTime, renderVaultUnlock, select, toast, transferKey, transferVault } from './ui.js';
 
 const algorithms = [['ssh-ed25519', 'Ed25519'], ['ecdsa-sha2-nistp256', 'ECDSA P-256'], ['ssh-rsa', 'RSA']];
 const keyPath = key => `/keys/${encodeURIComponent(key.key_id)}`;
@@ -76,10 +76,11 @@ async function showKey(button, key, reload) {
   }
 }
 
+const keyExpiryOptions = { minutes: true, optional: true };
 const metadataFields = `
     ${field('注释', '<input name="comment" maxlength="4096" placeholder="可选，最多 4096 字节">')}
     ${field('用途', '<input name="purpose" maxlength="128" placeholder="可选，最多 128 字节">')}
-    ${field('到期时间（本地时间，留空永不过期）', '<input type="datetime-local" name="expires_at">')}`;
+    ${dateTimeField('到期时间（本地时间，留空永不过期）', 'expires_at', keyExpiryOptions)}`;
 
 function metadata(form) {
   const body = {};
@@ -88,8 +89,9 @@ function metadata(form) {
     if (new TextEncoder().encode(value).length > max) throw new Error(`${label}不能超过 ${max} 字节`);
     if (value) body[name] = value;
   }
-  if (form.get('expires_at')) {
-    body.expires_at = Math.floor(new Date(form.get('expires_at')).getTime() / 1000);
+  const deadline = readLocalDateTime(form, 'expires_at', keyExpiryOptions);
+  if (deadline != null) {
+    body.expires_at = Math.floor(deadline / 1000);
     if (!(body.expires_at > Date.now() / 1000)) throw new Error('请选择未来的到期时间');
   }
   return body;
@@ -367,20 +369,32 @@ function deleteKey(key, reload) {
 
 function backup() {
   dialog('备份密钥库', `
-    <p>备份包含库中全部密钥，不受列表筛选影响。持有加密包和口令的人可恢复全部密钥，请分开保管。</p>
-    ${field('备份口令', '<input name="passphrase" type="password" autocomplete="new-password" required>')}
-    ${field('确认口令', '<input name="confirm" type="password" autocomplete="new-password" required>')}`, {
+    <p>备份包含库中全部密钥，不受列表筛选影响。请先验证当前解锁口令，再用新备份口令加密。请分开保管加密包和备份口令。</p>
+    ${confirmPassphrase}
+    <p class="muted">新备份${esc(newPassphraseRule)}</p>
+    ${field('新备份口令', '<input name="backup_passphrase" type="password" autocomplete="new-password" required>')}
+    ${field('确认备份口令', '<input name="confirm" type="password" autocomplete="new-password" required>')}`, {
     transfer: 'backup', submit: '下载加密备份',
     async onSubmit(form, modal) {
-      const passphrase = form.get('passphrase');
-      if (passphrase !== form.get('confirm')) throw new Error('两次输入的口令不一致');
-      const bytes = await transferVault('backup', passphrase, modal);
-      if (!(bytes instanceof Uint8Array) || String.fromCharCode(...bytes.subarray(0, 4)) !== 'SKVX') {
-        throw new Error('未收到有效的加密包，请核对审计。');
+      if (form.get('backup_passphrase') !== form.get('confirm')) throw new Error('两次输入的备份口令不一致。');
+      const pending = transferVault('backup', {
+        passphrase: form.get('passphrase'),
+        backup_passphrase: form.get('backup_passphrase'),
+      }, modal);
+      form.delete('passphrase');
+      form.delete('backup_passphrase');
+      form.delete('confirm');
+      const bytes = await pending;
+      let blob;
+      try {
+        if (!modal.open || !modal.isConnected) return;
+        if (!(bytes instanceof Uint8Array) || String.fromCharCode(...bytes.subarray(0, 4)) !== 'SKVX') {
+          throw new Error('未收到有效的加密包，请核对审计。');
+        }
+        blob = new Blob([bytes], {type: 'application/octet-stream'});
+      } finally {
+        if (bytes instanceof Uint8Array) bytes.fill(0);
       }
-      if (!modal.open || !modal.isConnected) return;
-      const blob = new Blob([bytes], {type: 'application/octet-stream'});
-      bytes.fill(0);
       const link = document.createElement('a');
       link.href = URL.createObjectURL(blob);
       link.download = 'vault-backup.skvx';

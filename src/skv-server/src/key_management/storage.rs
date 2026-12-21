@@ -288,7 +288,7 @@ impl AtomicVaultStorage {
                 .ok_or(KeyError::RecoveryRequired)?,
         };
         let mut opened = codec::open_vault(&candidate, pass).map_err(|error| match error {
-            KeyError::InvalidCredential => KeyError::InvalidCredential,
+            KeyError::InvalidCredential | KeyError::MemoryProtection => error,
             _ => KeyError::RecoveryRequired,
         })?;
         let intent = CommitIntent::decode(raw, &opened.secrets.master)?;

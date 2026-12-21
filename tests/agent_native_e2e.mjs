@@ -19,7 +19,7 @@ const openSshDir = isWindows ? 'C:/Windows/System32/OpenSSH' : '/usr/bin';
 
 const ADMIN_USER = 'e2e-admin';
 const ADMIN_PASSWORD = 'synthetic-admin-password';
-const VAULT_PASSPHRASE = 'synthetic vault passphrase';
+const VAULT_PASSPHRASE = 'Synthetic vault 1-passphrase';
 const CHILDREN = [];
 const MOCKS = [];
 let tempDir = null;

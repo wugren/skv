@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-const PACKAGE_PASSPHRASE: &str = "synthetic package passphrase";
+const PACKAGE_PASSPHRASE: &str = "Synthetic package 1-passphrase";
 static VAULT_TEST_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn vault_files(path: &Path) -> [(SystemTime, Vec<u8>); 2] {
@@ -61,7 +61,11 @@ fn existing_package(service: &Service, passphrase: &str) -> Vec<u8> {
 
 async fn backup(service: &Service, pair: &Value, passphrase: &str) -> (StatusCode, Value, Vec<u8>) {
     let mut channel = Channel::connect(&service.url, pair).await.unwrap();
-    let (status, body, package) = channel.transfer("vault.backup", passphrase, &[]).await;
+    let meta = json!({
+        "passphrase": std::str::from_utf8(VAULT_PASSPHRASE).unwrap(),
+        "backup_passphrase": passphrase,
+    }).to_string();
+    let (status, body, package) = channel.transfer("vault.backup.v2", &meta, &[]).await;
     if status == StatusCode::OK {
         assert!(body.is_null());
         assert!(package.starts_with(b"SKVX"));
@@ -129,6 +133,27 @@ async fn t052_backup_t001_backup_restore_round_trip_and_audit() {
                 .unwrap()
         })
         .collect();
+    // The offer fits, but a restore would need space for the package too.
+    {
+        let mut channel = Channel::connect(&source.url, &pair).await.unwrap();
+        let padding = 48 * 1024 * 1024 - 1024;
+        let mut meta = format!(
+            r#"{{"passphrase":"{}","backup_passphrase":"{PACKAGE_PASSPHRASE}"#,
+            std::str::from_utf8(VAULT_PASSPHRASE).unwrap(),
+        );
+        meta.reserve(padding + 2);
+        meta.extend(std::iter::repeat_n('x', padding));
+        meta.push_str("\"}");
+        assert_eq!(channel.offer("vault.backup.v2", meta.len(), 0).await, StatusCode::CONTINUE);
+        for offset in (0..meta.len()).step_by(Channel::CHUNK) {
+            channel.chunk(meta.as_bytes(), offset).await;
+        }
+        drop(meta);
+        let (status, _, bytes) = channel.result().await;
+        assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+        assert!(bytes.is_empty());
+        assert_eq!(audit_count(&source, AuditAction::VaultBackup).await, 0);
+    }
     let password = format!("{PACKAGE_PASSPHRASE}{}", "密".repeat(23_000));
     let (status, _, package) = backup(&source, &pair, &password).await;
     assert_eq!(status, StatusCode::OK);
@@ -153,12 +178,13 @@ async fn t052_backup_compatible_package_and_state_boundaries() {
     let _serial = VAULT_TEST_LOCK.lock().await;
     let source = Service::start_with_keys(20, true).await;
     let key = seed_key(&source, "legacy-package");
-    let package = existing_package(&source, PACKAGE_PASSPHRASE);
+    let legacy = "old";
+    let package = existing_package(&source, legacy);
     let dir = Arc::new(tempfile::tempdir().unwrap());
     let target = Service::start_with_keys_in(dir.clone(), 20, true).await;
     let pair = target.login(true).await;
     let kept = seed_key(&target, "kept");
-    let (status, body) = restore(&target, &pair, PACKAGE_PASSPHRASE, &package).await;
+    let (status, body) = restore(&target, &pair, legacy, &package).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["restored"], 1);
     assert_eq!(body["key_ids"], json!([key.id.to_hex()]));
@@ -170,11 +196,11 @@ async fn t052_backup_compatible_package_and_state_boundaries() {
     assert_eq!(backup(&target, &pair, "").await.0, StatusCode::BAD_REQUEST);
     let mut client = Channel::connect(&target.url, &pair).await.unwrap();
     assert_eq!(
-        client.offer("vault.backup", 48 * 1024 * 1024 + 1, 0).await,
+        client.offer("vault.backup.v2", 48 * 1024 * 1024 + 1, 0).await,
         StatusCode::PAYLOAD_TOO_LARGE
     );
     assert_eq!(
-        client.offer("vault.backup", 1, 1).await,
+        client.offer("vault.backup.v2", 1, 1).await,
         StatusCode::BAD_REQUEST
     );
     drop(client);
@@ -439,7 +465,7 @@ async fn t052_backup_t004_access_boundary() {
         ));
     }
     let mut channel = Channel::connect(&service.url, &pair).await.unwrap();
-    for op in ["vault.backup", "vault.restore"] {
+    for op in ["vault.backup.v2", "vault.restore"] {
         assert_eq!(
             channel.request(op, Value::Null).await.0,
             StatusCode::FORBIDDEN
@@ -638,4 +664,79 @@ async fn retired_vault_http_routes() {
     );
     assert_eq!(audit_count(&service, AuditAction::VaultBackup).await, 0);
     assert_eq!(audit_count(&service, AuditAction::VaultRestore).await, 0);
+}
+
+#[test]
+fn t058_unit_new_passphrases() {
+    use crate::admin_api::vault::{fits_restore_upload, valid_new_passphrase};
+    let archive = 32 * 1024 * 1024;
+    let remaining = 16 * 1024 * 1024;
+    assert!(fits_restore_upload(remaining, archive));
+    assert!(!fits_restore_upload(remaining + 1, archive));
+    assert!(fits_restore_upload(remaining + 1, archive - 1));
+    for valid in ["Aa1!123456", "Aa1_中文测试🙂🙂", "aaaBBB333~", "Aa1[123456"] {
+        assert!(valid_new_passphrase(valid));
+    }
+    for invalid in [
+        "Aa1!12345", "Aa1!中文测试🙂", "AA1!123456", "aa1!123456",
+        "Aa!abcdefg", "Aa1 123456", "Aa1。123456", "Aabbccdd!１",
+    ] {
+        assert!(!valid_new_passphrase(invalid));
+    }
+}
+
+#[tokio::test]
+async fn t058_retired_backup() {
+    let service = Service::start_with_keys(20, true).await;
+    seed_key(&service, "old-request");
+    let pair = service.login(true).await;
+    let mut channel = Channel::connect(&service.url, &pair).await.unwrap();
+    let (status, _, bytes) = channel.transfer("vault.backup", PACKAGE_PASSPHRASE, &[]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert!(bytes.is_empty());
+    assert_eq!(audit_count(&service, AuditAction::VaultBackup).await, 0);
+}
+
+#[tokio::test]
+async fn t058_integration_backup_denials_and_legacy_unlock() {
+    let dir = Arc::new(tempfile::tempdir().unwrap());
+    let old = Service::start_with_keys_in(dir.clone(), 20, true).await;
+    seed_key(&old, "legacy-vault");
+    let path = test_vault_path(dir.path());
+    old.stop().await;
+    let service = Service::start_with_vault(dir, 20, true, false, true, path).await;
+    let pair = service.login(true).await;
+    let mut channel = Channel::connect(&service.url, &pair).await.unwrap();
+    let original = std::str::from_utf8(VAULT_PASSPHRASE).unwrap();
+    assert_eq!(channel.request("vault.unlock", json!(original)).await.0, StatusCode::OK);
+    for bad in [
+        json!({"backup_passphrase": PACKAGE_PASSPHRASE}),
+        json!({"passphrase": "wrong", "backup_passphrase": PACKAGE_PASSPHRASE}),
+        json!({"passphrase": original}),
+        json!({"passphrase": original, "backup_passphrase": "short"}),
+        json!({"passphrase": original, "backup_passphrase": "missingSpecial1"}),
+        json!({"passphrase": original, "backup_passphrase": PACKAGE_PASSPHRASE, "extra": 1}),
+        json!([original, PACKAGE_PASSPHRASE]),
+    ] {
+        let (status, body, bytes) = channel.transfer("vault.backup.v2", &bad.to_string(), &[]).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(bytes.is_empty());
+        assert!(!body.to_string().contains(original));
+        assert!(!body.to_string().contains(PACKAGE_PASSPHRASE));
+    }
+    let mut temporary = pair.clone();
+    let exp = now_secs() + 4;
+    temporary["session"] = json!(session_until(exp));
+    let mut expiring = Channel::connect(&service.url, &temporary).await.unwrap();
+    let meta = json!({"passphrase": original, "backup_passphrase": PACKAGE_PASSPHRASE}).to_string();
+    assert_eq!(expiring.offer("vault.backup.v2", meta.len(), 0).await, StatusCode::CONTINUE);
+    while now_secs() < exp {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    expiring.chunk(meta.as_bytes(), 0).await;
+    let (status, _, bytes) = expiring.result().await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(bytes.is_empty());
+    assert_eq!(audit_count(&service, AuditAction::VaultBackup).await, 0);
+    assert_eq!(backup(&service, &pair, PACKAGE_PASSPHRASE).await.0, StatusCode::OK);
 }

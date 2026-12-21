@@ -47,6 +47,9 @@ Use `harness/scripts/harness-check.py --task <packet>/task.yaml --profile pre-ed
 
 新工作副本先运行 `python harness/setup-local.py` 恢复本地模板和空索引；该命令不创建 Git 仓库。环境、路由和验证命令见 [Harness 使用说明](harness/README.md)。
 
+## Harness 任务的 Cargo 构建目录
+任务中的编译、检查和测试统一使用 Cargo 工作区的默认 `target/`（本仓库为 `src/target/`）。跨任务复用此目录，交叉编译使用 Cargo 自动生成的平台子目录。任务命令和测试计划不得通过 `--target-dir`、`CARGO_TARGET_DIR` 或测试脚本的路径选项另设构建目录。遇到文件占用时，先确认占用原因，必要时报告阻塞，不要另建目录绕过。
+
 ## Harness Step Agent Mapping
 - The Harness determines the agent from step type; task plans, child-task templates, and runtime state MUST NOT repeat or choose an agent role.
 - `default`: parent orchestration, decomposition, proposal, design synthesis, acceptance integration, cross-cutting judgment, result integration, and unmapped steps.

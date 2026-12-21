@@ -1,4 +1,4 @@
-import { api, copy, details, dialog, esc, field, fmt, list, openVaultUnlock, pill, select, toast } from './ui.js';
+import { api, copy, dateTimeField, details, dialog, esc, field, fmt, list, openVaultUnlock, pill, readLocalDateTime, select, toast } from './ui.js';
 
 const path = '/client-credentials';
 const environments = { production: '生产', staging: '预发', development: '开发' };
@@ -125,34 +125,30 @@ function showToken({ label, ak_id, expires_at, token }) {
   panel.addEventListener('close', () => { output.value = ''; }, { once: true });
 }
 
-function expiryFields(issuing) {
+function expiryFields(issuing, expiresAt) {
   const modes = [['at', '指定时间'], ['never', '不过期']];
   if (issuing) modes.unshift(['default', '默认 90 天']);
-  return `<div class="grid">
+  return `<div class="grid expiry-fields">
     ${field('有效期', select('expiry', modes))}
-    ${field('到期时间（本地）', '<input type="datetime-local" name="deadline" step="1" required>')}
+    ${dateTimeField('到期时间（本地）', 'deadline', { ms: expiresAt == null ? null : expiresAt * 1000 })}
   </div>`;
 }
 
 function bindExpiry(panel) {
   const mode = panel.querySelector('[name="expiry"]');
-  const deadline = panel.querySelector('[name="deadline"]');
-  mode.onchange = () => { deadline.disabled = mode.value !== 'at'; };
+  const inputs = panel.querySelectorAll('.expiry-fields input');
+  mode.onchange = () => {
+    for (const input of inputs) input.disabled = mode.value !== 'at';
+  };
   mode.onchange();
 }
 
 function expiryBody(form) {
   if (form.get('expiry') === 'default') return {};
   if (form.get('expiry') === 'never') return { expires_at: null };
-  const deadline = Date.parse(form.get('deadline'));
+  const deadline = readLocalDateTime(form, 'deadline');
   if (!(deadline > Date.now())) throw new Error('请选择未来的到期时间');
   return { expires_at: Math.floor(deadline / 1000) };
-}
-
-function localDeadline(seconds) {
-  const date = new Date(seconds * 1000);
-  const pad = value => String(value).padStart(2, '0');
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 function edit(c, reload) {
@@ -161,7 +157,7 @@ function edit(c, reload) {
       ${field('客户端名称', '<input name="label" required maxlength="200">')}
       ${field('环境', select('environment', Object.entries(environments)))}
     </div>
-    ${expiryFields(false)}
+    ${expiryFields(false, c.expires_at)}
     <div class="actions">权限
       ${Object.entries(scopes).map(([value, label]) => `<label><input type="checkbox" name="scopes" value="${value}" ${c.scopes.includes(value) ? 'checked' : ''}> ${label}</label>`).join('')}
     </div>
@@ -203,9 +199,7 @@ function edit(c, reload) {
   panel.querySelector('[name="device_id"]').value = c.device_id ?? '';
   panel.querySelector('[name="rate_limit"]').value = c.rate_limit ?? '';
   const mode = panel.querySelector('[name="expiry"]');
-  const deadline = panel.querySelector('[name="deadline"]');
   mode.value = c.expires_at == null ? 'never' : 'at';
-  if (c.expires_at != null) deadline.value = localDeadline(c.expires_at);
   bindExpiry(panel);
   bindKeyPicker(panel);
 }

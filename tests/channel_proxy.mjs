@@ -7,9 +7,9 @@ import http from 'node:http';
 import { SecureChannel } from '../src/skv-server/console/wasm/secure-channel.js';
 import { cleanup, startVaultServer } from './agent_native_e2e.mjs';
 
-const secret = 'synthetic proxy vault 密码';
+const secret = 'Synthetic proxy 1-vault 密码';
 const operation = 'vault.initialize';
-const backupSecret = 'synthetic-proxy-export-口令';
+const backupSecret = 'Synthetic-1proxy-export-口令';
 const invalidToken = 'synthetic-revoked-token';
 
 // Observe complete WebSocket payloads, including unmasking the client side.
@@ -99,7 +99,7 @@ async function viaProxy(fixture, mode, run) {
     assert.equal(trace.status, mode === 'cross-origin' ? 403 : 101);
     for (const wire of [trace.headers, Buffer.concat(trace.client), Buffer.concat(trace.server)]) {
       for (const marker of [secret, operation, fixture.options.token, '"state"', 'unlocked',
-        backupSecret, invalidToken, 'vault.backup', 'vault.restore', '$transfer', '"key_ids"']) {
+        backupSecret, invalidToken, 'vault.backup.v2', 'vault.restore', '$transfer', '"key_ids"']) {
         assert.ok(!wire.includes(marker), 'plaintext in WebSocket transport');
       }
     }
@@ -119,7 +119,7 @@ async function testTransfers(fixture) {
   assert.ok(key.key_id);
   const source = fixture;
   let archive;
-  for (const op of ['vault.backup', 'vault.restore']) {
+  for (const op of ['vault.backup.v2', 'vault.restore']) {
     for (const mode of ['wrong-key', 'invalid-token', 'normal']) {
       await viaProxy(fixture, mode, async (url, trace) => {
         const options = { ...fixture.options, url };
@@ -127,7 +127,10 @@ async function testTransfers(fixture) {
         if (mode === 'invalid-token') options.token = invalidToken;
         const channel = new SecureChannel(options);
         try {
-          const result = channel.transfer(op, backupSecret, archive);
+          const meta = op === 'vault.backup.v2'
+            ? JSON.stringify({passphrase: secret, backup_passphrase: backupSecret})
+            : backupSecret;
+          const result = channel.transfer(op, meta, archive);
           if (mode !== 'normal') {
             await assert.rejects(result, {
               unknownResult: false,
@@ -137,7 +140,7 @@ async function testTransfers(fixture) {
           }
           const { status, data } = await result;
           assert.equal(status, 200);
-          if (op === 'vault.backup') {
+          if (op === 'vault.backup.v2') {
             assert.ok(data instanceof Uint8Array && data.length > 0);
             archive = data;
           } else {
@@ -152,7 +155,7 @@ async function testTransfers(fixture) {
         }
       });
     }
-    if (op === 'vault.backup') {
+    if (op === 'vault.backup.v2') {
       await fixture.stop();
       fixture = await startVaultServer('target');
       await exchange(fixture, 'normal', async channel => {

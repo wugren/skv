@@ -3,6 +3,7 @@
 
 mod codec;
 mod crypto;
+mod memory;
 mod openssh;
 mod rsa;
 mod session;
@@ -282,7 +283,7 @@ impl KeyStore {
         let mut candidate = self.snapshot.clone();
         let mut imported = Vec::with_capacity(missing.len());
         for entry in missing {
-            candidate.entries.push(codec::rewrap(entry, &bundle.secrets.master, &self.secrets.master)?);
+            candidate.entries.push(codec::rewrap(entry, &bundle.transport, &self.secrets.master)?);
             imported.push(summary(entry));
         }
         self.commit(candidate, self.guard.clone())?;

@@ -1,3 +1,4 @@
+use super::memory::LockedMaster;
 use std::{fmt, io};
 use zeroize::Zeroizing;
 
@@ -177,6 +178,7 @@ pub(crate) enum KeyError {
     AlgorithmMismatch,
     Expired,
     VaultBusy,
+    MemoryProtection,
     UnsupportedStorage,
     RecoveryRequired,
     CommitUncertain,
@@ -232,7 +234,7 @@ pub(super) struct VaultGuard {
 }
 
 pub(super) struct VaultSecrets {
-    pub master: Secret32,
+    pub master: LockedMaster,
 }
 
 pub(super) fn validate_metadata(alias: &str, comment: Option<&str>) -> Result<()> {

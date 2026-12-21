@@ -448,3 +448,38 @@ async fn t049_input_and_http_boundaries() {
         StatusCode::NOT_FOUND
     );
 }
+
+#[tokio::test]
+async fn t058_dv_shared_backup_throttle() {
+    let (service, pair, mut channel, key) = fixture().await;
+    let mut other = Channel::connect(&service.url, &pair).await.unwrap();
+    let (_, bytes) = material(KeyAlgorithm::Ed25519);
+    let wrong_import = json!({"passphrase": "bad", "comment":"test"}).to_string();
+    let wrong_view = view(key.id, "bad");
+    let metadata = |pass: &str| json!({
+        "passphrase": pass, "backup_passphrase": "Synthetic-Backup-1"
+    }).to_string();
+    let op = "vault.backup.v2";
+    let wrong = metadata("bad");
+    for other_op in [VIEW, IMPORT] {
+        let (meta, file) = if other_op == VIEW {
+            (&wrong_view, &[][..])
+        } else {
+            (&wrong_import, bytes.as_slice())
+        };
+        tokio::join!(
+            denied(&mut channel, op, &wrong, &[], 400),
+            denied(&mut other, other_op, meta, file, 400),
+        );
+    }
+    denied(&mut channel, op, &wrong, &[], 400).await;
+    denied(&mut other, VIEW, &view(key.id, password()), &[], 429).await;
+    denied(&mut channel, op, &metadata(password()), &[], 429).await;
+    assert!(service.keys().lock().unwrap().get_key(key.id).is_ok());
+    // Exercise the actual sliding window. Reconnect without unlocking again.
+    tokio::time::sleep(Duration::from_secs(61)).await;
+    let mut retry = Channel::connect(&service.url, &pair).await.unwrap();
+    let (status, _, archive) = retry.transfer(op, &metadata(password()), &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(archive.starts_with(b"SKVX"));
+}

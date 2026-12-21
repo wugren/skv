@@ -68,7 +68,7 @@ impl Operations {
 
 enum Grant {
     Unlock(AdminIdentity, VaultUnlockOperation),
-    Backup(AdminIdentity),
+    Backup(Zeroizing<String>),
     Restore(Zeroizing<String>),
     Private(Operation, Zeroizing<String>),
 }
@@ -110,14 +110,17 @@ impl Handler for Operations {
         let Value::String(text) = payload else {
             return failure(400);
         };
-        let length = text.len();
-        let secret = LocalSecret::new(text.into_bytes());
-        if !(1..=1024).contains(&length) {
-            return failure(400);
-        }
+        let mut text = Zeroizing::new(text);
         let Grant::Unlock(identity, operation) = grant else {
             return failure(403);
         };
+        if !(1..=1024).contains(&text.len())
+            || (operation == VaultUnlockOperation::Initialize
+                && !super::vault::valid_new_passphrase(&text))
+        {
+            return failure(400);
+        }
+        let secret = LocalSecret::new(std::mem::take(&mut *text).into_bytes());
         json_result(super::vault::submit(identity, &self.storage, &self.vault, operation, secret).await)
     }
 
@@ -128,11 +131,11 @@ impl Handler for Operations {
         meta: usize,
         bytes: usize,
     ) -> Result<Grant, Response> {
-        let identity = self.identity(session).await?;
+        self.identity(session).await?;
         match op {
-            "vault.backup" if meta > 0 && bytes == 0 => Ok(Grant::Backup(identity)),
+            "vault.backup.v2" if meta > 0 && bytes == 0 => Ok(Grant::Backup(session.clone())),
             "vault.restore" if meta > 0 && bytes > 0 => Ok(Grant::Restore(session.clone())),
-            "vault.backup" | "vault.restore" => Err(failure(400)),
+            "vault.backup.v2" | "vault.restore" => Err(failure(400)),
             "key.import" | "key.private_view" => {
                 let operation = if op == "key.import" { Operation::Import } else { Operation::View };
                 operation.check(meta, bytes).map_err(failure)?;
@@ -163,18 +166,26 @@ impl Handler for Operations {
             return request.execute(self.vault.clone(), &self.storage.audit, &identity)
                 .await.unwrap_or_else(|error| Json(json_result(Err(error))));
         }
-        if std::str::from_utf8(&meta).is_err() {
-            return Json(failure(400));
-        }
-        let secret = LocalSecret::new(std::mem::take(&mut *meta));
         match grant {
-            Grant::Backup(identity) => {
-                match super::vault::backup(identity, &self.storage, &self.vault, secret).await {
+            Grant::Backup(session) => {
+                let confirmed = match super::vault::confirm_backup(&self.vault, meta).await {
+                    Ok(confirmed) => confirmed,
+                    Err(error) => return Json(json_result(Err(error))),
+                };
+                let identity = match self.identity(&session).await {
+                    Ok(identity) => identity,
+                    Err(error) => return Json(error),
+                };
+                match super::vault::backup(identity, &self.storage, &self.vault, confirmed).await {
                     Ok(package) => Bytes(package),
                     Err(error) => Json(json_result(Err(error))),
                 }
             }
             Grant::Restore(session) => {
+                if std::str::from_utf8(&meta).is_err() {
+                    return Json(failure(400));
+                }
+                let secret = LocalSecret::new(std::mem::take(&mut *meta));
                 // Only complete uploads may wait here. A queued session can expire while waiting.
                 let _guard = RESTORE_GATE.lock().await;
                 let identity = match self.identity(&session).await {

@@ -329,7 +329,8 @@ function throwOperationError(status, data, method, path) {
       : '密钥库已锁定，请输入解锁口令。';
     throw Object.assign(new Error(message), {status, data, state});
   }
-  const keyError = path === 'key.import' ? '请检查解锁口令、私钥格式和密钥信息。' :
+  const keyError = path === 'vault.backup.v2' ? '备份失败，请检查密钥库解锁口令是否正确，以及新备份口令是否符合要求。' :
+    path === 'key.import' ? '请检查解锁口令、私钥格式和密钥信息。' :
     path === 'key.private_view' ? '请检查解锁口令和密钥 ID。' : null;
   const message = {
     400: keyError || (path === 'vault.restore' ? '无法恢复，请检查加密包是否完整、口令是否正确。' : '参数无效，请检查输入和筛选条件。'),
@@ -351,6 +352,44 @@ export const select = (name, options) => `<select name="${esc(name)}">${options.
   `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select>`;
 export const details = pairs => `<dl>${pairs.map(([k,v]) =>
   `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+
+export function localDateTime(ms) {
+  const date = new Date(ms);
+  if (ms == null || !Number.isFinite(date.getTime())) return '';
+  const pad = n => String(n).padStart(2, '0');
+  const day = [date.getFullYear(), pad(date.getMonth() + 1), pad(date.getDate())].join('-');
+  return day + ' ' + [date.getHours(), date.getMinutes(), date.getSeconds()].map(pad).join(':');
+}
+
+// Native time controls can force AM/PM based on the browser or OS locale.
+export function dateTimeField(label, name, { ms, minutes = false, optional = false } = {}) {
+  const [day, time = ''] = localDateTime(ms).split(' ');
+  const format = minutes ? 'HH:mm' : 'HH:mm:ss';
+  const pattern = '(?:[01][0-9]|2[0-3]):[0-5][0-9]' + (minutes ? '' : ':[0-5][0-9]');
+  const required = optional ? '' : 'required';
+  return `<div class="field local-date-time" role="group" aria-label="${esc(label)}">
+    <span>${esc(label)}</span>
+    <div class="date-time-inputs">
+      <input type="date" name="${esc(name)}" aria-label="${esc(label)} 日期" value="${day}" ${required}>
+      <input type="text" name="${esc(name)}_time" aria-label="${esc(label)} 时分${minutes ? '' : '秒'}（${format}）"
+        placeholder="${format}" title="请输入 ${format} 格式的时间" pattern="${pattern}"
+        value="${time.slice(0, format.length)}" ${required}>
+    </div>
+  </div>`;
+}
+
+export function readLocalDateTime(form, name, { minutes = false, optional = false } = {}) {
+  const day = form.get(name);
+  const time = form.get(name + '_time');
+  if (optional && !day && !time) return null;
+  const clock = minutes ? time + ':00' : time;
+  const ms = Date.parse(`${day}T${clock}`);
+  // Reject normalized invalid dates and local times skipped by daylight saving.
+  if (!day || !time || localDateTime(ms) !== `${day} ${clock}`) {
+    throw new Error('请填写完整有效的本地日期和时间');
+  }
+  return ms;
+}
 
 let timer;
 export function toast(text) {
@@ -374,6 +413,23 @@ export async function copy(text) {
   }
 }
 
+export const newPassphraseRule = '口令至少 10 个字符，须包含大写字母 A–Z、小写字母 a–z、数字 0–9 和 ASCII 标点（如 ! 或 @）。空格不算标点。';
+
+export function validateNewPassphrase(text) {
+  // Unicode mode counts code points, including when a character uses two UTF-16 units.
+  return typeof text === 'string' && /^.{10}/su.test(text) &&
+    /[A-Z]/.test(text) && /[a-z]/.test(text) && /[0-9]/.test(text) &&
+    /[\x21-\x2f\x3a-\x40\x5b-\x60\x7b-\x7e]/.test(text);
+}
+
+function checkVaultPassphrase(text) {
+  if (typeof text !== 'string' || !text) throw new Error('请输入解锁口令。');
+  const bytes = encoder.encode(text);
+  const length = bytes.length;
+  bytes.fill(0);
+  if (length > 1024) throw new Error('解锁口令不能超过 1024 字节。');
+}
+
 function vaultOperation(state) {
   if (state === 'locked') {
     return {
@@ -395,6 +451,7 @@ const stateNames = {locked: '已锁定', uninitialized: '未初始化', unlocked
 function vaultUnlockBody(state) {
   const op = vaultOperation(state);
   return `<p class="muted">${esc(op.status)}</p>
+    ${state === 'uninitialized' ? `<p class="muted">${esc(newPassphraseRule)}解锁口令不能超过 1024 字节。</p>` : ''}
     ${field('解锁口令', '<input name="passphrase" type="password" autocomplete="off" required>')}
     ${state === 'uninitialized' ? field('确认口令', '<input name="confirm" type="password" autocomplete="off" required>') : ''}
     <p class="muted">口令只保存在当前表单和必要的加解密内存中，关闭、退出或切换页面即清空；不会写入 URL、浏览器存储或提示消息。</p>`;
@@ -485,20 +542,23 @@ async function sendTransfer(op, payload, modal, bytes) {
   }
 }
 
-export async function transferVault(purpose, passphrase, modal, file) {
-  if (!passphrase) throw new Error('请输入口令。');
-  let bytes;
+export async function transferVault(purpose, metadata, modal, file) {
+  if (purpose === 'backup') {
+    checkVaultPassphrase(metadata?.passphrase);
+    if (!validateNewPassphrase(metadata.backup_passphrase)) throw new Error('新备份' + newPassphraseRule);
+    return sendTransfer('vault.backup.v2', JSON.stringify(metadata), modal);
+  }
+  if (purpose !== 'restore' || !file) throw new Error('请选择备份文件。');
+  if (!metadata) throw new Error('请输入口令。');
+  if (!file.size || file.size > 32 * 1024 * 1024) throw new Error('请选择不超过 32 MiB 的非空加密包');
+  const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw new Error('无法读取备份文件，请重新选择'); }));
   try {
-    if (file) {
-      if (!file.size || file.size > 32 * 1024 * 1024) throw new Error('请选择不超过 32 MiB 的非空加密包');
-      bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw new Error('无法读取备份文件，请重新选择'); }));
-      if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'SKVX') throw new Error('文件不是 SKVX 加密备份包');
-      if (!modal.open || modal.querySelector('[name=bundle]').files[0] !== file ||
-          !modal.querySelector('[name=confirm]').checked) throw new Error('请重新选择文件并确认追加。');
-    }
-    return await sendTransfer('vault.' + purpose, passphrase, modal, bytes);
+    if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'SKVX') throw new Error('文件不是 SKVX 加密备份包');
+    if (!modal.open || modal.querySelector('[name=bundle]').files[0] !== file ||
+        !modal.querySelector('[name=confirm]').checked) throw new Error('请重新选择文件并确认追加。');
+    return await sendTransfer('vault.restore', metadata, modal, bytes);
   } finally {
-    bytes?.fill(0);
+    bytes.fill(0);
   }
 }
 
@@ -519,7 +579,7 @@ async function submitVaultUnlock(purpose, passphrase) {
     return {auditWarning: true};
   }
   if (status !== 200) {
-    throw Object.assign(new Error('操作失败（' + status + '）。'), {status, state: data?.state});
+    throw Object.assign(new Error('操作失败（' + status + '）。'), {status, state: data?.state, code: data?.code});
   }
   if (data?.state !== 'unlocked') throw new Error('解锁结果无效，请刷新后核对。');
   return {auditWarning: false};
@@ -529,13 +589,10 @@ async function performVaultUnlock(formEl, state, onUnlocked) {
   const op = vaultOperation(state);
   const values = new FormData(formEl);
   const passphrase = values.get('passphrase') ?? '';
-  if (typeof passphrase !== 'string' || passphrase.length === 0) {
-    throw new Error('请输入解锁口令。');
-  }
-  const length = encoder.encode(passphrase).length;
-  if (length < 1 || length > 1024) throw new Error('口令不能为空且不能超过 1024 字节。');
-  if (state === 'uninitialized' && passphrase !== (values.get('confirm') ?? '')) {
-    throw new Error('两次输入的口令不一致。');
+  checkVaultPassphrase(passphrase);
+  if (state === 'uninitialized') {
+    if (!validateNewPassphrase(passphrase)) throw new Error(newPassphraseRule);
+    if (passphrase !== values.get('confirm')) throw new Error('两次输入的口令不一致。');
   }
   try {
     requireSubtle();
@@ -566,6 +623,9 @@ async function performVaultUnlock(formEl, state, onUnlocked) {
       }
       if (error.status === 429) throw Object.assign(new Error('尝试次数过多，请稍后再试。'), {status: 429});
       if (error.status === 413) throw Object.assign(new Error('提交内容过大。'), {status: 413});
+      if (error.status === 503 && error.code === 'MEMORY_PROTECTION_FAILED') {
+        throw Object.assign(new Error('主密钥内存保护失败，密钥库未打开。请检查服务器的内存锁定额度后重试。'), {status: 503});
+      }
       if (error.status === 503) throw Object.assign(new Error('服务暂不可用，操作未确认，请核对状态。'), {status: 503});
       throw error;
     }
@@ -696,7 +756,7 @@ export function dialog(title, bodyHTML, {submit, onSubmit, danger, drawer, trans
     if (busy || !onSubmit) return;
     busy = true;
     const values = new FormData(form);
-    if (keyTransfer) form.reset();
+    if (keyTransfer || transfer === 'backup') form.reset();
     const controls = transfer ? form.querySelector('section') : form;
     controls.inert = true;
     // Key transfers can be cancelled by navigation. Other busy forms block routing.
@@ -764,14 +824,14 @@ export function list(root, initial, {
   let cursors;
   const reload = () => load(0);
   root.addEventListener('reload-list', reload);
-  async function load(index, reset = false) {
+  async function load(index, source) {
     const id = ++revision;
     results.innerHTML = '<div class="empty">正在加载…</div>';
     pager.replaceChildren();
     try {
-      if (reset || !applied) {
+      if (source || !applied) {
         const fields = new FormData(form);
-        const params = query ? query(fields) : new URLSearchParams(fields);
+        const params = query ? query(fields, source) : new URLSearchParams(fields);
         applied = new URLSearchParams();
         // Whitespace can be part of an exact match, e.g. a key's purpose.
         for (const [key, val] of params) if (val !== '') applied.set(key, val);
@@ -805,10 +865,10 @@ export function list(root, initial, {
       bind?.(root, reload, null);
     }
   }
-  form.onsubmit = event => { event.preventDefault(); load(0, true); };
+  form.onsubmit = event => { event.preventDefault(); load(0, 'submit'); };
   form.querySelector('[data-reset]').onclick = () => {
     form.reset();
-    load(0, true);
+    load(0, 'reset');
   };
-  return load(0, true);
+  return load(0, 'initial');
 }

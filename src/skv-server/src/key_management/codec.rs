@@ -1,4 +1,4 @@
-use super::{crypto as c, rsa, types::*};
+use super::{crypto as c, memory::LockedMaster, rsa, types::*};
 use minicbor::{Decoder, Encoder};
 use std::collections::HashSet;
 
@@ -10,6 +10,12 @@ const MAX_ENTRY: usize = 8 * 1024;
 pub(super) struct OpenedVault {
     pub prefix: Vec<u8>,
     pub secrets: VaultSecrets,
+    pub snapshot: VaultSnapshot,
+}
+
+// This key exists only while importing a bundle. It never enters the signing store.
+pub(super) struct DecodedBundle {
+    pub transport: Secret32,
     pub snapshot: VaultSnapshot,
 }
 
@@ -391,6 +397,7 @@ fn authenticated<'a>(raw: &'a [u8], mk: &[u8; 32], domain: &[u8]) -> Result<&'a 
 
 pub(super) fn initialize(pass: &[u8], kdf: c::KdfParams) -> Result<OpenedVault> {
     let (prefix, master) = new_prefix(VAULT, pass, kdf)?;
+    let master = LockedMaster::new(master)?;
     Ok(OpenedVault { prefix, secrets: VaultSecrets { master }, snapshot: VaultSnapshot::default() })
 }
 
@@ -404,7 +411,7 @@ pub(super) fn open_vault(raw: &[u8], pass: &[u8]) -> Result<OpenedVault> {
     let (body, _) = split_mac(raw)?;
     let prefix = inspect_prefix(body, VAULT)?;
     let snapshot = parse_entries(prefix.records)?;
-    let master = unlock_prefix(&prefix, VAULT, pass)?;
+    let master = LockedMaster::new(unlock_prefix(&prefix, VAULT, pass)?)?;
     authenticated(raw, &master, b"file-mac")?;
     validate_key_material(&snapshot, &master)?;
     Ok(OpenedVault { prefix: prefix.bytes.to_vec(), secrets: VaultSecrets { master }, snapshot })
@@ -437,7 +444,7 @@ pub(super) fn encode_bundle(
     Ok(signed(prefix, &transport, b"skvx-v2-mac"))
 }
 
-pub(super) fn decode_bundle(raw: &[u8], pass: &[u8]) -> Result<OpenedVault> {
+pub(super) fn decode_bundle(raw: &[u8], pass: &[u8]) -> Result<DecodedBundle> {
     let (body, _) = split_mac(raw)?;
     let prefix = inspect_prefix(body, EXPORT)?;
     let mut r = Read(prefix.records);
@@ -448,7 +455,7 @@ pub(super) fn decode_bundle(raw: &[u8], pass: &[u8]) -> Result<OpenedVault> {
     let records = c::decrypt(&c::domain_key(&master, b"skvx-v2-payload"), prefix.bytes, cipher)?;
     let snapshot = decode_entries(&records, &master)?;
     if snapshot.entries.is_empty() { return Err(KeyError::InvalidFormat); }
-    Ok(OpenedVault { prefix: Vec::new(), secrets: VaultSecrets { master }, snapshot })
+    Ok(DecodedBundle { transport: master, snapshot })
 }
 
 pub(super) fn encode_guard(guard: &VaultGuard, mk: &[u8; 32]) -> Result<Vec<u8>> {

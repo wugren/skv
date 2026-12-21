@@ -108,7 +108,7 @@ async fn t004_default_dev_initialize_within_console_timeout() {
         .unwrap();
     let started = Instant::now();
     let (status, result) = channel
-        .request("vault.initialize", json!("new-vault-passphrase"))
+        .request("vault.initialize", json!("New-vault-1passphrase"))
         .await;
     let elapsed = started.elapsed();
     assert_eq!(status, StatusCode::OK);
