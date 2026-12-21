@@ -1,0 +1,9 @@
+[Unit]
+Description=skv-shim SSH agent
+
+[Service]
+ExecStart=/usr/bin/skv-shim
+Restart=no
+
+[Install]
+WantedBy=default.target

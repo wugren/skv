@@ -141,6 +141,21 @@ where
     }
 }
 
+#[cfg(unix)]
+fn shutdown() -> io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+
+    // Install both handlers before the socket becomes visible.
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut terminate = signal(SignalKind::terminate())?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => (),
+            _ = terminate.recv() => (),
+        }
+    })
+}
+
 fn run(explicit: Option<PathBuf>) -> ExitCode {
     let path = match config::resolve_path(explicit.as_deref()) {
         Ok(path) => path,
@@ -187,6 +202,11 @@ fn run(explicit: Option<PathBuf>) -> ExitCode {
         }
     };
     let result = runtime.block_on(async move {
+        #[cfg(unix)]
+        let shutdown = shutdown().map_err(|error| error.to_string())?;
+        #[cfg(windows)]
+        let shutdown = tokio::signal::ctrl_c();
+        tokio::pin!(shutdown);
         let bound = match endpoint::bind(&config) {
             Ok(bound) => bound,
             Err(error) => return Err(error.to_string()),
@@ -198,8 +218,6 @@ fn run(explicit: Option<PathBuf>) -> ExitCode {
             env!("CARGO_PKG_NAME"),
             endpoint::setup_hint(&description)
         );
-        let shutdown = tokio::signal::ctrl_c();
-        tokio::pin!(shutdown);
         loop {
             tokio::select! {
                 _ = &mut shutdown => return Ok(()),

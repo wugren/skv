@@ -2,6 +2,8 @@
 /.venv/
 __pycache__/
 /src/target/
+/dist/
+/skv-server-linux-amd64.tar.gz
 /src/tls-wasm/pkg/
 /src/skv-server/console/wasm/
 

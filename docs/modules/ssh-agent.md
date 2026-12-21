@@ -181,6 +181,63 @@ RSA 的公钥和筛选类型为 `ssh-rsa`。导入仅接受未加密 OpenSSH 单
 
 示例（域名和授权 key 均为占位符）见 [config.example.yaml](../../src/skv-shim/config.example.yaml)。复制后需替换占位符并设置为仅当前用户可读写的权限。
 
+### 标签构建和下载
+
+推送任意名称的 Git 标签（包括含 `/` 的名称）会触发 [Build tag artifacts](../../.github/workflows/build.yml)。工作流检出事件提交，分支推送、PR 和删除标签不构建。[GitHub 对 push 事件的限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)包括一次推送超过三个标签时不生成标签事件。建议一次推送一个标签。
+
+在 GitHub Actions 对应运行的 Artifacts 中分别下载并解压。保留期按仓库设置，不创建 Release，不推送镜像仓库。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本，同版本打不同标签不会改变安装版本。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
+
+| Artifact | 解压后文件 | 目标 |
+|---|---|---|
+| `skv-server-linux-amd64` | `skv-server-linux-amd64.tar.gz` | 内嵌管理台和 WASM 的 Docker 镜像 |
+| `skv-shim-windows-amd64` | `skv-shim_VERSION_amd64_Setup.exe` | Windows x64 |
+| `skv-shim-macos-universal` | `skv-shim-VERSION.pkg` | macOS Intel 和 Apple Silicon |
+| `skv-shim-ubuntu-amd64` | `skv-shim_VERSION_amd64.deb` | Ubuntu amd64，使用 musl |
+
+#### 在 Linux 上运行镜像
+
+`docker load --input skv-server-linux-amd64.tar.gz` 会显示导入的 `skv-server:<完整提交 SHA>`。镜像仅从本项目复制发布版程序，默认以 UID/GID `10001:10001` 运行。用专用的非 root 账号准备仅该账号可访问的 `$HOME/skv-server` 目录，按[服务端启动配置](#服务端启动配置)放入 `config.yaml`。挂载整个可写目录以持久化数据库、账号签名密钥及默认的 `data/` 密钥库。以下命令用当前服务账号的 UID/GID 匹配挂载目录，请将 `COMMIT_SHA` 替换为导入时显示的值。
+
+```sh
+docker run --rm skv-server:COMMIT_SHA --version
+docker run --rm --network host --user "$(id -u):$(id -g)" \
+  --mount "type=bind,src=$HOME/skv-server,dst=/var/lib/skv-server" \
+  skv-server:COMMIT_SHA
+```
+
+服务只监听回环地址。Linux 上使用主机网络可从宿主机访问 `127.0.0.1` 上的服务，普通桥接网络的端口映射无法直接访问容器回环地址。
+
+#### 安装与登录自启
+
+用管理员权限运行安装包。默认从下一次登录或用户管理器启动时，以登录用户身份运行一次无参数的 `skv-shim`，读取[各平台的默认配置](#skv-shim-配置与使用)。安装包不含凭据，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。缺少配置或配置非法时退出，不自动重试。配置好后可以手动启动。已有端点不会被抢占，Unix 在正常收到 SIGTERM 或 Ctrl+C 后清理自有 socket，强杀或断电留下的端点需先确认已无进程使用再手动处理。
+
+安装后重新登录，在新终端执行 `skv-shim --version` 检查命令是否可用。已经打开的终端可能仍使用原来的 PATH。安装包不修改个人 shell 配置，若个人启动脚本自行覆盖 PATH，请保留以下目录。
+
+- Windows 在系统 PATH 缺少 `%ProgramFiles%\skv-shim` 时追加安装目录。升级不重复追加，卸载只撤销安装包添加的项。
+- macOS 在 `/etc/paths.d/skv-shim` 登记 `/Library/Application Support/com.buckyos.skv-shim`，由登录 shell 的 `path_helper` 加载。
+- Ubuntu 在 `/etc/profile.d/skv-shim.sh` 中检查 PATH。读取 `/etc/profile` 的登录 shell 仅在缺少 `/usr/bin` 时追加该目录。卸载会移除该脚本，系统原有的 `/usr/bin` 保持不变。
+
+- **Windows** 运行 `Setup.exe`，默认目录为 `%ProgramFiles%\skv-shim`。机器级 `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` 的 `skv-shim` 项在交互登录时调用无窗口启动器。可在任务管理器的“启动应用”中禁用或启用该启动器。手动运行目录中的 `skv-shim.exe`。在“已安装的应用”中卸载，文件占用时升级或卸载可能需要重启。
+- **macOS** 运行 PKG，`/Library/LaunchAgents/com.buckyos.skv-shim.plist` 直接启动受管理员权限保护的 `/Library/Application Support/com.buckyos.skv-shim/skv-shim`。命令行入口 `/usr/local/bin/skv-shim` 是指向该程序的符号链接。在当前图形会话运行 `launchctl disable "gui/$(id -u)/com.buckyos.skv-shim"` 禁用，改用 `launchctl enable` 加同一参数恢复，下次登录生效。卸载时若当前用户已加载代理，先执行 `launchctl bootout "gui/$(id -u)/com.buckyos.skv-shim"`，再移除下列文件及安装收据。
+- **Ubuntu** 执行 `sudo apt install ./skv-shim_VERSION_amd64.deb`，安装 `/usr/bin/skv-shim`。包内的 `default.target.wants` 链接使 `skv-shim.service` 随 systemd 用户管理器启动，适用于启动用户管理器的桌面和 SSH 会话。安装不会启用 linger，已有 linger 或并行会话可能使管理器跨登录持续运行。安装或修改配置后可用 `systemctl --user daemon-reload` 和 `systemctl --user start skv-shim.service` 启动。执行 `systemctl --user mask --now skv-shim.service` 停用，执行 `systemctl --user unmask skv-shim.service` 恢复，卸载用 `sudo apt remove skv-shim`。
+
+macOS 卸载时先检查命令行链接是否仍指向本包。
+
+```sh
+app="/Library/Application Support/com.buckyos.skv-shim"
+if [ "$(readlink /usr/local/bin/skv-shim)" = "$app/skv-shim" ]; then
+  sudo rm /usr/local/bin/skv-shim
+fi
+sudo rm /Library/LaunchAgents/com.buckyos.skv-shim.plist "$app/skv-shim"
+sudo rmdir "$app"
+sudo rm /etc/paths.d/skv-shim
+sudo pkgutil --forget com.buckyos.skv-shim
+```
+
+升级时使用同平台的新包，复用同一启动项。卸载保留用户配置并移除系统启动项，不强制结束其他会话的进程。已有实例可由各用户自行退出或重启。重新安装后，先前设置的用户级禁用状态可能仍生效。
+
+本地打包请在对应系统的仓库根执行 `python scripts/package_shim.py`，输出在 `dist/`。Windows 需要 MSVC 和 Inno Setup 6，macOS 需要 Xcode 命令行工具和两个 Rust 目标，Ubuntu 需要 musl-tools、dpkg-deb 和 musl 目标。各平台的 Rust 目标见工作流。服务端在 Ubuntu 24.04 amd64 上先执行 `python scripts/package.py`，再执行 `docker build -t skv-server:local .`。
+
 ### 发布说明：已验证的原生 OpenSSH 版本与配置
 
 - Windows：已在 Windows x64 使用 `OpenSSH_for_Windows_9.5p2`（`C:\Windows\System32\OpenSSH\ssh.exe`、`ssh-add.exe`、`sshd.exe`）验证。`ssh-add -L` 通过 `SSH_AUTH_SOCK` 连接 `skv-shim` 命名管道；`ssh.exe` 在 `ssh_config` 中用 `IdentityAgent` 指向显式 `\\.\pipe\skv-agent-...`（配置文件中的反斜杠需写成 `\\`），并用 `IdentityFile none` 禁止本地私钥、`PubkeyAcceptedAlgorithms` 分别限定为 `ssh-ed25519` 或 `ecdsa-sha2-nistp256`、`BatchMode yes` 关闭其他认证回退；本地 `sshd.exe` 仅监听回环地址并使用 Ed25519 主机密钥。两种用户密钥的直连会话绑定与登录命令均通过。

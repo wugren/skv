@@ -1,0 +1,181 @@
+name: Build tag artifacts
+
+'on':
+  push:
+    tags: ['**']
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: '1.96.0'
+
+jobs:
+  server:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Prepare Rust and browser build tools
+        shell: bash
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm
+          cd "$RUNNER_TEMP"
+          archive=wasm-bindgen-0.2.130-x86_64-unknown-linux-musl
+          curl --fail --location --retry 3 -o "$archive.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/0.2.130/$archive.tar.gz"
+          echo "9687f3bb551b9f66f37ed32a40d7913a00f7962db653054e56857bc306c3227f  $archive.tar.gz" | sha256sum --check
+          tar -xzf "$archive.tar.gz" "$archive/wasm-bindgen"
+          echo "WASM_BINDGEN=$RUNNER_TEMP/$archive/wasm-bindgen" >> "$GITHUB_ENV"
+
+      - name: Build, archive and check the server image
+        shell: bash
+        run: |
+          python3 scripts/package.py
+          image="skv-server:$GITHUB_SHA"
+          docker build --platform linux/amd64 --tag "$image" .
+          docker save "$image" | gzip > skv-server-linux-amd64.tar.gz
+          docker load --input skv-server-linux-amd64.tar.gz
+          docker run --rm "$image" --version
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skv-server-linux-amd64
+          path: skv-server-linux-amd64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+
+  shim:
+    if: github.event.deleted == false
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            targets: x86_64-pc-windows-msvc
+            python: python
+            artifact: skv-shim-windows-amd64
+            package: dist/skv-shim_*_amd64_Setup.exe
+          - runner: macos-15
+            targets: aarch64-apple-darwin x86_64-apple-darwin
+            python: python3
+            artifact: skv-shim-macos-universal
+            package: dist/skv-shim-*.pkg
+          - runner: ubuntu-24.04
+            targets: x86_64-unknown-linux-musl
+            python: python3
+            artifact: skv-shim-ubuntu-amd64
+            package: dist/skv-shim_*_amd64.deb
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - run: rustup toolchain install ${{ env.RUSTUP_TOOLCHAIN }} --profile minimal
+      - run: rustup target add ${{ matrix.targets }}
+      - name: Install musl compiler
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Ensure Inno Setup is available
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (Get-Command ISCC.exe -ErrorAction SilentlyContinue) { return }
+          if (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") { return }
+          $installer = "$env:RUNNER_TEMP\innosetup.exe"
+          $dest = "$env:RUNNER_TEMP\inno"
+          Invoke-WebRequest 'https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe' -OutFile $installer
+          if ((Get-FileHash $installer -Algorithm SHA256).Hash -ne 'a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c') {
+            throw 'Inno Setup digest mismatch'
+          }
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR="' + $dest + '"'
+          if ((Start-Process $installer $flags -Wait -PassThru).ExitCode) { throw 'Inno Setup installation failed' }
+          $dest >> $env:GITHUB_PATH
+
+      - name: Build and check native installer
+        run: ${{ matrix.python }} scripts/package_shim.py
+
+      - name: Check Windows installation and removal
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = (Get-Item '${{ matrix.package }}').FullName
+          $app = "$env:ProgramFiles\skv-shim"
+          $run = 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run'
+          $flags = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+          $key = [Microsoft.Win32.Registry]::LocalMachine.OpenSubKey(
+            'SYSTEM\CurrentControlSet\Control\Session Manager\Environment', $true)
+          function Read-MachinePath {
+            $key.GetValue('Path', $null, 'DoNotExpandEnvironmentNames')
+          }
+          function Assert-MachinePath($expected, $kind) {
+            if ((Read-MachinePath) -cne $expected -or $key.GetValueKind('Path') -ne $kind) {
+              throw 'Unexpected machine PATH contents or registry type'
+            }
+          }
+          function Install-Shim {
+            if ((Start-Process $setup $flags -Wait -PassThru).ExitCode) { throw 'Installation failed' }
+          }
+          function Uninstall-Shim {
+            if ((Start-Process "$app\unins000.exe" $flags -Wait -PassThru).ExitCode) { throw 'Removal failed' }
+            if ($null -ne (Get-Item $run).GetValue('skv-shim')) { throw 'Login entry remains' }
+          }
+          $original = Read-MachinePath
+          $originalKind = $key.GetValueKind('Path')
+          $processPath = $env:Path
+          try {
+            $before = "$original;%SystemRoot%\skv-path-check;$app-tools"
+            $key.SetValue('Path', $before, 'ExpandString')
+            Install-Shim
+            Assert-MachinePath "$before;$app" ExpandString
+            Install-Shim
+            Assert-MachinePath "$before;$app" ExpandString
+            $env:Path = $key.GetValue('Path')
+            if ((Get-Command skv-shim -CommandType Application).Source -ne "$app\skv-shim.exe") {
+              throw 'Installed CLI not found on machine PATH'
+            }
+            skv-shim --version
+            if ($LASTEXITCODE) { throw 'Installed CLI failed' }
+            $env:Path = $processPath
+            if (!(Test-Path "$app\skv-shim-launcher.exe") -or
+                (Get-Item $run).GetValue('skv-shim') -ne ('"' + $app + '\skv-shim-launcher.exe"')) {
+              throw 'Invalid login entry'
+            }
+            $key.SetValue('Path', "$before;$app;%SystemRoot%\skv-later", 'ExpandString')
+            Uninstall-Shim
+            Assert-MachinePath "$before;%SystemRoot%\skv-later" ExpandString
+
+            $existing = "$before;%ProgramFiles%\SKV-SHIM\"
+            $key.SetValue('Path', $existing, 'ExpandString')
+            Install-Shim
+            Assert-MachinePath $existing ExpandString
+            Uninstall-Shim
+            Assert-MachinePath $existing ExpandString
+
+            $key.SetValue('Path', $before, 'String')
+            Install-Shim
+            Assert-MachinePath "$before;$app" String
+            Uninstall-Shim
+            Assert-MachinePath $before String
+          } finally {
+            $env:Path = $processPath
+            $key.SetValue('Path', $original, $originalKind)
+            $key.Dispose()
+          }
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.artifact }}
+          path: ${{ matrix.package }}
+          if-no-files-found: error
