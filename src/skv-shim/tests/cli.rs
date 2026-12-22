@@ -31,6 +31,7 @@ fn dv_t016_windows_default_and_explicit_config_paths() {
     let dir = tempfile::tempdir().unwrap();
     let expected = dir.path().join("skv-shim").join("config.yaml");
     let output = Command::new(binary())
+        .arg("refresh")
         .env("APPDATA", dir.path())
         .output()
         .unwrap();
@@ -63,6 +64,7 @@ fn dv_t016_linux_xdg_and_home_fallback_paths() {
     let xdg = dir.path().join("xdg");
     let expected = xdg.join("skv-shim").join("config.yaml");
     let output = Command::new(binary())
+        .arg("refresh")
         .env("XDG_CONFIG_HOME", &xdg)
         .env("HOME", dir.path())
         .output()
@@ -78,6 +80,7 @@ fn dv_t016_linux_xdg_and_home_fallback_paths() {
         let home = dir.path().join("home");
         let expected = home.join(".config").join("skv-shim").join("config.yaml");
         let output = Command::new(binary())
+            .arg("refresh")
             .env("XDG_CONFIG_HOME", xdg_value)
             .env("HOME", &home)
             .output()
@@ -91,6 +94,7 @@ fn dv_t016_linux_xdg_and_home_fallback_paths() {
     }
 
     let output = Command::new(binary())
+        .arg("refresh")
         .env_remove("HOME")
         .env_remove("XDG_CONFIG_HOME")
         .output()
@@ -109,6 +113,7 @@ fn dv_t016_macos_default_config_path() {
         .join("skv-shim")
         .join("config.yaml");
     let output = Command::new(binary())
+        .arg("refresh")
         .env("HOME", dir.path())
         .output()
         .unwrap();

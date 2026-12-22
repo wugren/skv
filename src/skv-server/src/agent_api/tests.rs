@@ -81,6 +81,14 @@ impl Drop for TestService {
 
 impl TestService {
     async fn start(unlock: bool) -> Self {
+        Self::start_with_vault(unlock, false).await
+    }
+
+    async fn start_poisoned_vault() -> Self {
+        Self::start_with_vault(false, true).await
+    }
+
+    async fn start_with_vault(unlock: bool, poison_vault: bool) -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir_all(dir.path().join("storage")).unwrap();
         let config: AdminAccountConfig = serde_json::from_value(json!({
@@ -94,10 +102,28 @@ impl TestService {
         let addr = listener.local_addr().unwrap();
         let mut server = HyperHttpServer::new(HttpServerConfig::new("127.0.0.1", addr.port()));
         let storage = Arc::new(ServiceStorage::new(&dir.path().join("storage").join("test.sqlite3")));
-        let vault = Arc::new(VaultSession::new(
-            dir.path().join("data").join("vault.skv"),
-            crate::key_management::KdfParams::default(),
-        ));
+        let vault_path = dir.path().join("data").join("vault.skv");
+        let vault = if poison_vault {
+            let store = crate::key_management::KeyStore::initialize_deferred(
+                &vault_path,
+                crate::key_management::LocalSecret::new(VAULT_PASS.to_vec()),
+                crate::key_management::KdfParams::default(),
+            )
+            .unwrap();
+            let store = Arc::new(Mutex::new(store));
+            let poisoned = store.clone();
+            let _ = std::thread::spawn(move || {
+                let _guard = poisoned.lock().unwrap();
+                panic!("intentional vault store poison");
+            })
+            .join();
+            Arc::new(VaultSession::from_shared(vault_path, store))
+        } else {
+            Arc::new(VaultSession::new(
+                vault_path,
+                crate::key_management::KdfParams::default(),
+            ))
+        };
         if unlock {
             vault
                 .submit(
@@ -174,6 +200,40 @@ impl TestService {
         })
         .await
         .unwrap()
+    }
+
+    async fn make_vault_locked(&self) {
+        let path = self.vault.path().to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let session = crate::key_management::VaultSession::new(
+                path,
+                crate::key_management::KdfParams::default(),
+            );
+            session
+                .submit(
+                    VaultUnlockOperation::Initialize,
+                    crate::key_management::LocalSecret::new(VAULT_PASS.to_vec()),
+                )
+                .unwrap();
+            session
+                .with_store(|store| {
+                    store.create_managed_key(
+                        KeyAlgorithm::Ed25519,
+                        NewManagedKeyMetadata {
+                            comment: None,
+                            purpose: None,
+                            expires: None,
+                        },
+                    )
+                })
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            self.vault.state(),
+            crate::key_management::VaultState::Locked
+        );
     }
 
     async fn issue(

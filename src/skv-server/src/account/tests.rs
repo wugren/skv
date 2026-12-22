@@ -833,6 +833,174 @@ fn signing_key_first_creation() {
 }
 
 
+mod buckyos_policy {
+    use std::{collections::HashMap, ffi::OsString};
+
+    use super::{AdminAuthError::*, URL_SAFE_NO_PAD, Engine, Value, json};
+    use crate::account::AppRuntime;
+
+    type Environment = HashMap<&'static str, OsString>;
+
+    fn fixture() -> Environment {
+        let document = json!({"id": "did:bns:test", "hostname": "Zone.Example."});
+        let config = json!({"zone_document": document.to_string()});
+        HashMap::from([
+            ("BUCKYOS_APP_DID", "did:web:skv.example".into()),
+            ("BUCKYOS_APP_ID", "skv.example".into()),
+            ("BUCKYOS_APP_INSTANCE_ID", "skv.example@installer".into()),
+            ("BUCKYOS_OWNER_USER_ID", "installer".into()),
+            ("BUCKYOS_DATA_DIR", std::env::temp_dir().join("skv-fixture").into_os_string()),
+            ("BUCKYOS_APP_TOKEN", "synthetic-assertion".into()),
+            ("BUCKYOS_HOST_GATEWAY", "host.docker.internal".into()),
+            ("BUCKYOS_ZONE_CONFIG", config.to_string().into()),
+        ])
+    }
+
+    fn runtime(vars: &Environment) -> AppRuntime {
+        AppRuntime::from_vars(|name| vars.get(name).cloned()).unwrap().unwrap()
+    }
+
+    #[test]
+    fn buckyos_mode_requires_complete_consistent_environment() {
+        assert!(AppRuntime::from_vars(|_| None).unwrap().is_none());
+        let vars = fixture();
+        let app = runtime(&vars);
+        assert_eq!(app.zone_host, "zone.example");
+        assert_eq!(app.instance_id, "skv.example@installer");
+        assert_eq!(app.data_dir.as_os_str(), vars["BUCKYOS_DATA_DIR"].as_os_str());
+        for &key in vars.keys() {
+            let mut partial = vars.clone();
+            partial.remove(key);
+            assert!(matches!(AppRuntime::from_vars(|k| partial.get(k).cloned()), Err(InvalidConfig)), "{key}");
+        }
+        for key in vars.keys().copied().chain(["BUCKYOS_ZONE_HOST", "app_instance_config"]) {
+            let isolated = AppRuntime::from_vars(|k| (k == key).then(OsString::new));
+            assert!(matches!(isolated, Err(InvalidConfig)), "{key}");
+        }
+        for (key, value) in [
+            ("BUCKYOS_APP_DID", "did:web:other.example"),
+            ("BUCKYOS_APP_ID", "SKV.EXAMPLE"),
+            ("BUCKYOS_APP_INSTANCE_ID", "skv.example@other"),
+            ("BUCKYOS_OWNER_USER_ID", "other"),
+            ("BUCKYOS_APP_TOKEN", " "),
+            ("BUCKYOS_DATA_DIR", "../relative"),
+            ("BUCKYOS_ZONE_CONFIG", "{}"),
+            ("BUCKYOS_ZONE_HOST", "other.example"),
+            ("BUCKYOS_HOST_GATEWAY", "public.example"),
+            ("BUCKYOS_HOST_GATEWAY", "host.docker.internal@other.example"),
+        ] {
+            let mut conflict = vars.clone();
+            conflict.insert(key, value.into());
+            assert!(matches!(AppRuntime::from_vars(|k| conflict.get(k).cloned()), Err(InvalidConfig)), "{key}");
+        }
+    }
+
+    #[test]
+    fn buckyos_mode_accepts_raw_bns_app_id_and_injected_zone_jwt() {
+        let mut vars = fixture();
+        vars.insert("BUCKYOS_APP_ID", "skv.demo.bns.did".into());
+        vars.insert("BUCKYOS_APP_DID", "did:bns:skv.demo".into());
+        vars.insert("BUCKYOS_APP_INSTANCE_ID", "skv.demo.bns.did@installer".into());
+        let doc = json!({"id": "did:bns:test", "hostname": "desktop.example"});
+        let payload = URL_SAFE_NO_PAD.encode(doc.to_string());
+        let config = json!({"zone_document": format!("e30.{payload}.c2ln")});
+        vars.insert("BUCKYOS_ZONE_CONFIG", config.to_string().into());
+        assert_eq!(runtime(&vars).zone_host, "desktop.example");
+    }
+
+    fn claims() -> Value {
+        json!({
+            "iss": "verify-hub", "zone": "did:bns:test", "exp": 1100,
+            "appid": "skv.example", "app_instance_id": "skv.example@installer",
+            "app_owner_user_id": "installer", "target_kind": "app",
+            "sub": "installer", "principal_kind": "user", "token_use": "session"
+        })
+    }
+
+    #[test]
+    fn buckyos_claims_bind_zone_target_and_principal() {
+        let app = runtime(&fixture());
+        let user = claims();
+        assert_eq!(app.validate_claims(&user, "user", 1000), Ok(1100));
+        assert_eq!(app.validate_claims(&user, "app", 1000), Err(InvalidCredentials));
+        let mut service = user.clone();
+        service["principal_kind"] = json!("app");
+        assert_eq!(app.validate_claims(&service, "app", 1000), Ok(1100));
+        for key in user.as_object().unwrap().keys() {
+            let mut missing = user.clone();
+            missing.as_object_mut().unwrap().remove(key);
+            assert!(app.validate_claims(&missing, "user", 1000).is_err(), "{key}");
+        }
+        for (key, value) in [
+            ("iss", "other"), ("zone", "did:bns:other"), ("token_use", "refresh"),
+            ("appid", "other.example"), ("app_instance_id", "skv.example@other"),
+            ("app_owner_user_id", "other"), ("target_kind", "system"),
+        ] {
+            let mut wrong = user.clone();
+            wrong[key] = json!(value);
+            assert_eq!(app.validate_claims(&wrong, "user", 1000), Err(InvalidToken), "{key}");
+        }
+        for (key, value) in [
+            ("sub", json!("other")), ("principal_kind", json!("app")),
+            ("principal_kind", json!("anonymous")), ("external", json!(true)),
+            ("restricted", json!(true)), ("restricted", json!("false")),
+            ("sudo", json!(true)), ("scopes", json!(["account_self"])),
+            ("resource_share", json!("share")), ("support_ticket", json!("ticket")),
+            ("auth_method", json!("app_access_token")), ("auth_method", json!("cross_zone_assertion")),
+        ] {
+            let mut denied = user.clone();
+            denied[key] = value;
+            assert_eq!(app.validate_claims(&denied, "user", 1000), Err(InvalidCredentials), "{key}");
+        }
+    }
+
+    #[test]
+    fn buckyos_upstream_expiry_is_exclusive() {
+        let app = runtime(&fixture());
+        let mut user = claims();
+        user["nbf"] = json!(1000);
+        user["iat"] = json!(1000);
+        for t in [1000, 1099] {
+            assert_eq!(app.validate_claims(&user, "user", t), Ok(1100));
+        }
+        for t in [999, 1100, 1101] {
+            assert_eq!(app.validate_claims(&user, "user", t), Err(InvalidToken));
+        }
+        for field in ["iat", "nbf", "exp"] {
+            let mut malformed = user.clone();
+            malformed[field] = json!("1001");
+            assert_eq!(app.validate_claims(&malformed, "user", 1000), Err(InvalidToken));
+        }
+    }
+
+    #[test]
+    fn buckyos_current_identity_requires_unrestricted_installer_account() {
+        let app = runtime(&fixture());
+        let mut account = json!({
+            "kind": "account", "user_id": "installer", "zone_host": "zone.example",
+            "user_type": "user", "restricted": false
+        });
+        assert_eq!(app.validate_identity(&account), Ok(()));
+        account["user_type"] = json!("admin");
+        assert_eq!(app.validate_identity(&account), Ok(()));
+        for field in account.as_object().unwrap().keys() {
+            let mut incomplete = account.clone();
+            incomplete.as_object_mut().unwrap().remove(field);
+            assert_eq!(app.validate_identity(&incomplete), Err(Unavailable), "{field}");
+        }
+        for (key, value) in [
+            ("kind", json!("external")), ("kind", json!("anonymous")),
+            ("zone_host", json!("other.example")), ("user_id", json!("other")),
+            ("user_type", json!("limited")), ("user_type", json!("root")),
+            ("restricted", json!(true)), ("scopes", json!(["account_self"])),
+        ] {
+            let mut denied = account.clone();
+            denied[key] = value;
+            assert_eq!(app.validate_identity(&denied), Err(InvalidCredentials), "{key}");
+        }
+    }
+}
+
 mod task034_units {
     use super::{Fixture, PASSWORD, USER, login_body, login_digest, now};
     use crate::account::{

@@ -2,8 +2,9 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta name="referrer" content="no-referrer">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <title>ssh-agent · 服务端管理台</title>
+  <title>skv-agent · 服务端管理台</title>
   <link rel="stylesheet" href="/console/console.css">
   <script type="module" src="/console/app.js"></script>
 </head>
@@ -12,14 +13,15 @@
     <form class="auth-card" id="login" method="post">
       <div class="auth-brand">
         <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.2" cy="12" r="3.4"/><path d="M11.6 12H20M17.2 12v3M19.8 12v2.2"/></svg></div>
-        <div><b>ssh-agent</b><span>服务端管理台</span></div>
+        <div><b>skv-agent</b><span>服务端管理台</span></div>
       </div>
       <h1 class="auth-h">登录管理台</h1>
-      <p class="auth-sub">使用服务端配置的管理员账号登录。</p>
+      <p class="auth-sub" id="auth-hint" role="status">正在检查登录方式…</p>
+      <fieldset id="local-fields" hidden disabled>
       <div class="afield">
         <label for="user">管理员账号</label>
         <div class="aipt"><span class="lead"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.4" r="3.6"/><path d="M4.8 20c0-3.6 3.2-5.6 7.2-5.6s7.2 2 7.2 5.6"/></svg></span>
-          <input required id="user" autocomplete="username" placeholder="请输入账号" autofocus>
+          <input required id="user" autocomplete="username" placeholder="请输入账号">
         </div>
       </div>
       <div class="afield">
@@ -29,9 +31,11 @@
           <button type="button" id="reveal" class="eye" aria-label="显示密码" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.6 12S6 6.4 12 6.4 21.4 12 21.4 12 18 17.6 12 17.6 2.6 12 2.6 12z"/><circle cx="12" cy="12" r="2.7"/></svg></button>
         </div>
       </div>
+      </fieldset>
       <div class="error" id="login-error" role="alert"></div>
-      <button class="abtn" disabled>登录</button>
-      <div class="ameta">会话仅在本页有效。刷新或关闭页面后需重新登录。</div>
+      <button class="abtn" disabled>请稍候…</button>
+      <a id="platform-login" hidden rel="noreferrer">前往 BuckyOS 登录或切换账号</a>
+      <div class="ameta" id="auth-note"></div>
       <noscript>请启用 JavaScript 后使用管理台。</noscript>
     </form>
   </div>
@@ -39,7 +43,7 @@
     <aside class="sidebar">
       <div class="brand">
         <div class="mark"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="8.2" cy="12" r="3.4"/><path d="M11.6 12H20M17.2 12v3M19.8 12v2.2"/></svg></div>
-        <div class="t"><b>ssh-agent</b><span id="version">服务端管理台</span></div>
+        <div class="t"><b>skv-agent</b><span id="version">服务端管理台</span></div>
       </div>
       <nav class="nav" aria-label="管理台">
         <div class="grp">运行状态</div>

@@ -21,6 +21,7 @@ pub(crate) const EXTENSION_SESSION_BIND: &[u8] = b"session-bind@openssh.com";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AgentKey {
     pub key_blob: Vec<u8>,
+    pub key_id: String,
     pub comment: String,
 }
 

@@ -21,9 +21,9 @@ transferVault = async (op, passphrase, dialog, file) => {
 `;
 
 async function run() {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({executablePath: process.env.SKV_CHROME});
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({locale: 'zh-CN'});
     page.setDefaultTimeout(5000);
     page.on('pageerror', error => console.error(error.message));
     await page.route('**/*', route => {
@@ -34,7 +34,7 @@ async function run() {
           import {keys} from './keys.js';
           keys(document.querySelector('main'), new URLSearchParams());
         </script>`});
-      if (!['/keys.js', '/ui.js'].includes(path)) return route.abort();
+      if (!['/i18n.js', '/keys.js', '/ui.js'].includes(path)) return route.abort();
       const body = fs.readFileSync('src/skv-server/console' + path, 'utf8');
       return route.fulfill({contentType: 'application/javascript; charset=utf-8',
         body: body + (path === '/ui.js' ? fixture : '')});

@@ -5,7 +5,11 @@ const asset = name => fs.readFileSync(path.join(__dirname, '../src/skv-server/co
 
 async function policy() {
   // Expose the separate byte check to this unit test without changing the shipped module.
-  const code = asset('ui.js') + '\nexport {checkVaultPassphrase};';
+  // A data URL has no base directory for the console's relative import.
+  const {pathToFileURL} = require('node:url');
+  const locale = pathToFileURL(path.join(__dirname, '../src/skv-server/console/i18n.js'));
+  globalThis.document = {documentElement: {}};
+  const code = asset('ui.js').replace("'./i18n.js'", JSON.stringify(locale.href)) + '\nexport {checkVaultPassphrase};';
   const {validateNewPassphrase: valid, checkVaultPassphrase} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
   for (const [label, value, expected] of [
@@ -69,9 +73,9 @@ export class SecureChannel {
 
 async function interaction() {
   const {chromium} = require('playwright-core');
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({executablePath: process.env.SKV_CHROME});
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({locale: 'zh-CN'});
     page.setDefaultTimeout(6000);
     let downloads = 0;
     let errors = 0;
@@ -90,6 +94,7 @@ async function interaction() {
           </script>`});
         case '/console.css': return route.fulfill({contentType:'text/css', body:asset('console.css')});
         case '/keys.js': return js(asset('keys.js'));
+        case '/i18n.js': return js(asset('i18n.js'));
         case '/ui.js': return js(asset('ui.js') + session);
         case '/wasm/secure-channel.js': return js(channel);
         default: return route.abort();

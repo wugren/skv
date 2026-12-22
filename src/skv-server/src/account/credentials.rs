@@ -23,6 +23,9 @@ enum Subject {
 #[serde(deny_unknown_fields)]
 pub struct AdminIdentity {
     subject: Subject,
+    // Supplied only after verification of an instance-bound App session.
+    #[serde(skip)]
+    operator: Option<Arc<str>>,
     #[serde(default)]
     nonce: SessionNonce,
     #[serde(skip)]
@@ -71,7 +74,16 @@ impl AdminIdentity {
     pub(super) const SUBJECT: &'static str = "admin";
 
     pub fn subject(&self) -> &str {
-        self.account_id()
+        self.operator.as_deref().unwrap_or(Self::SUBJECT)
+    }
+
+    pub(super) fn app(operator: Arc<str>) -> Self {
+        Self {
+            subject: Subject::Admin,
+            operator: Some(operator),
+            nonce: SessionNonce::default(),
+            password: None,
+        }
     }
 
     pub(super) fn with_signed_nonce(mut self) -> Self {
@@ -187,11 +199,13 @@ impl ConfiguredAccountStore {
             username: username.into(),
             real: AdminIdentity {
                 subject: Subject::Admin,
+                operator: None,
                 nonce: SessionNonce::default(),
                 password: Some(PasswordCheck::new(Some(&password))?),
             },
             dummy: AdminIdentity {
                 subject: Subject::Admin,
+                operator: None,
                 nonce: SessionNonce::default(),
                 password: Some(PasswordCheck::new(None)?),
             },

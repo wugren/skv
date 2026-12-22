@@ -354,9 +354,11 @@ async function missingNames(page) {
 }
 
 async function run() {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({executablePath: process.env.SKV_CHROME});
   try {
     const page = await browser.newPage({locale: 'en-US', timezoneId: 'Asia/Shanghai'});
+    // Exercise the Chinese labels with the original en-US native time controls.
+    await page.addInitScript(() => Object.defineProperty(navigator, 'languages', {value: ['zh-CN', 'en-US']}));
     page.setDefaultTimeout(5000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -374,7 +376,7 @@ async function run() {
             render(document.querySelector('main'), new URLSearchParams(location.search));
           </script>`,
       });
-      if (!['/keys.js', '/clients.js', '/reports.js', '/ui.js', '/console.css'].includes(path)) return route.abort();
+      if (!['/keys.js', '/clients.js', '/reports.js', '/ui.js', '/i18n.js', '/console.css'].includes(path)) return route.abort();
       const body = fs.readFileSync('src/skv-server/console' + path, 'utf8');
       return route.fulfill({contentType: path.endsWith('.css') ? 'text/css' : 'application/javascript; charset=utf-8',
         body: body + (path === '/ui.js' ? fixture : '')});

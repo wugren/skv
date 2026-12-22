@@ -1,0 +1,7 @@
+#!/bin/sh
+# No GUI session on an offline volume or before the first login.
+[ "$3" = "/" ] || exit 0
+uid=$(/usr/bin/stat -f '%u' /dev/console) || exit 0
+[ "$uid" -ge 501 ] || exit 0
+# bootstrap respects a disabled LaunchAgent and leaves a loaded job alone.
+/bin/launchctl bootstrap "gui/$uid" /Library/LaunchAgents/com.buckyos.skv-shim.plist || :

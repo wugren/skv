@@ -1,13 +1,15 @@
-"""Run Unit on Linux with PyYAML, actionlint and pwsh. DV also needs both release
-packages built by scripts/package.py and scripts/package_shim.py, and Docker.
+"""Run Unit, Release and ImageContract on Linux with PyYAML, actionlint and pwsh.
+ServerDV uses the Actions archive, Docker and the corresponding embedded assets.
+ShimDV needs the Ubuntu package.
 """
 
 from contextlib import contextmanager
-import gzip
+import json
 import os
 from pathlib import Path
 import plistlib
 import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -17,7 +19,6 @@ import time
 import tomllib
 import unittest
 from unittest.mock import patch
-import uuid
 
 import yaml
 
@@ -58,7 +59,9 @@ class Unit(unittest.TestCase):
         subprocess.run(["actionlint", WORKFLOW], check=True)
         # The recursive glob matches both v1 and releases/v1. Only push tags are selected.
         self.assertEqual(self.workflow["on"], {"push": {"tags": ["**"]}})
-        for job in self.jobs.values():
+        self.assertEqual(set(self.jobs), {"server", "shim", "publish"})
+        for name in ["server", "shim"]:
+            job = self.jobs[name]
             self.assertEqual(job["if"], "github.event.deleted == false")
             checkout = job["steps"][0]
             self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
@@ -67,17 +70,24 @@ class Unit(unittest.TestCase):
     def test_upload_guard(self):
         for name, job in self.jobs.items():
             self.assertFalse(job.get("continue-on-error"))
+            self.assertFalse(any(step.get("continue-on-error") for step in job["steps"]))
+            if name == "publish":
+                continue
             *build, upload = job["steps"]
             self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
             self.assertNotIn("if", upload)  # default success()
             self.assertEqual(upload["with"]["if-no-files-found"], "error")
-            self.assertFalse(any(step.get("continue-on-error") for step in job["steps"]))
             if name == "server":
                 self.assertEqual(build[-1]["shell"], "bash")  # errexit and pipefail
                 commands = build[-1]["run"]
-                for command in ["python3 scripts/package.py", "docker build", "docker save",
+                node, = [s for s in build if s.get("uses", "").startswith("actions/setup-node@")]
+                self.assertEqual(node["with"]["node-version"], "24")
+                self.assertNotIn("if", node)
+                for command in ["python3 scripts/package.py --buckyos-web", "docker build", "docker save",
                                 "docker load", 'docker run --rm "$image" --version']:
                     self.assertIn(command, commands)
+                self.assertEqual(commands.count("docker build"), 1)
+                self.assertLess(commands.index("--buckyos-web"), commands.index("docker build"))
                 self.assertEqual(upload["with"]["path"], "skv-server-linux-amd64.tar.gz")
             else:
                 self.assertTrue(any(s.get("run", "").endswith("scripts/package_shim.py") and
@@ -199,7 +209,8 @@ class Unit(unittest.TestCase):
         run.assert_any_call(["lipo", binary, "-verify_arch", "x86_64", "arm64"], check=True)
         run.assert_any_call(["pkgbuild", "--root", root, "--identifier", self.plist["Label"],
                              "--version", VERSION, "--install-location", "/", "--ownership",
-                             "recommended", installer], check=True)
+                             "recommended", "--scripts", self.stage / "scripts", installer], check=True)
+        self.assertEqual((self.stage / "scripts/postinstall").stat().st_mode & 0o777, 0o755)
         self.assertEqual(files(root), payload)
         self.assertEqual((root / MAC_CLI).readlink(), Path("/") / MAC_BINARY)
         self.assertEqual((root / MAC_PATH).read_text(), f"/{Path(MAC_BINARY).parent}\n")
@@ -226,9 +237,20 @@ class Unit(unittest.TestCase):
         with patch.object(package, "build", return_value=binary), \
              patch.object(package, "check_version"), patch("subprocess.run"):
             package.ubuntu(self.stage, VERSION)
-        self.assertEqual(files(self.stage / "root"), DEB_FILES | {"DEBIAN/control"})
+        self.assertEqual(files(self.stage / "root"), DEB_FILES | {"DEBIAN/control", "DEBIAN/postinst"})
 
     def test_login(self):
+        self.assertIn("ExecAsOriginalUser(", self.iss)
+        self.assertIn("StartupApproved", self.iss)
+        self.assertIn("IsUserAnAdmin()", self.launcher)
+        mac = (package.ASSETS / "macos/postinstall").read_text()
+        self.assertIn("/dev/console", mac)
+        self.assertIn('bootstrap "gui/$uid"', mac)
+        ubuntu = (package.ASSETS / "ubuntu/postinst").read_text()
+        self.assertIn('/run/user/$uid/bus', ubuntu)
+        self.assertIn("manager is-enabled --quiet skv-shim.service", ubuntu)
+        self.assertIn("manager start --no-block skv-shim.service", ubuntu)
+        self.assertNotRegex(mac + ubuntu, r"auth_key|config\.yaml|connection\.yaml|enable-linger")
         self.assertIn(r'Root: HKLM; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"', self.iss)
         self.assertIn(r'ValueData: """{app}\skv-shim-launcher.exe"""', self.iss)
         self.assertIn('windows_subsystem = "windows"', self.launcher)
@@ -250,7 +272,7 @@ class Unit(unittest.TestCase):
         self.assertEqual(self.plist["Label"], Path(PLIST).stem)
         docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
         for step in ["启动应用", "已安装的应用", "launchctl disable", "launchctl enable",
-                     "launchctl bootout", f'app="/{Path(MAC_BINARY).parent}"',
+                     "launchctl bootout", f'app="/{Path(MAC_BINARY).parent.as_posix()}"',
                      f'if [ "$(readlink /{MAC_CLI})" = "$app/skv-shim" ]; then\n  sudo rm /{MAC_CLI}\nfi',
                      f'sudo rm /{PLIST} "$app/skv-shim"', 'sudo rmdir "$app"',
                      "pkgutil --forget com.buckyos.skv-shim", "mask --now skv-shim.service",
@@ -258,24 +280,241 @@ class Unit(unittest.TestCase):
             self.assertIn(step, docs)
 
 
-class ServerDV(unittest.TestCase):
-    def test_image(self):
-        image = f"skv-server:verify-{uuid.uuid4().hex}"
-        archive = ROOT / "skv-server-linux-amd64.tar.gz"
+class Release(unittest.TestCase):
+    registry = "ghcr.io/wugren/skv-agent"
+    sha = "ab" * 20
+    archive = "skv-server-linux-amd64.tar.gz"
+
+    def setUp(self):
+        self.workflow = yaml.safe_load(WORKFLOW.read_text())
+        self.server = self.workflow["jobs"]["server"]
+        self.publish = self.workflow["jobs"]["publish"]
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.stage = Path(temp.name)
+        self.log = self.stage / "commands"
+        # No real Docker, npm, network tools or inherited credentials in the child PATH.
+        self.env = dict(PATH=str(self.stage), LOG=str(self.log), GITHUB_SHA=self.sha,
+                        GITHUB_ACTOR="fixture", GITHUB_OUTPUT=str(self.stage / "outputs"))
+        self.stub("docker", r"""
+echo "$*" >> "$LOG"
+if [[ $1 == login ]]; then
+    [[ $(</dev/stdin) == fixture-token ]] || exit 1
+fi
+if [[ $1 == "$FAIL" ]]; then exit 23; fi
+if [[ $1 == image ]]; then
+    echo '[{"Os":"linux","Architecture":"amd64","Id":"fixture-id"}]'
+fi
+""")
+        self.stub("python3", '[[ $* == "scripts/package.py --buckyos-web" ]]')
+        (self.stage / "gzip").symlink_to("/usr/bin/gzip")
+
+    def stub(self, name, body):
+        path = self.stage / name
+        path.write_text("#!/bin/bash -e\n" + body)
+        path.chmod(0o700)
+
+    def shell(self, step, **env):
+        self.assertEqual(step["shell"], "bash")
+        self.assertNotIn("if", step)
+        return subprocess.run(["/bin/bash", "-eo", "pipefail", "-c", step["run"]],
+                              cwd=self.stage, env={**self.env, **env}, check=True)
+
+    def select(self, tag):
+        output = Path(self.env["GITHUB_OUTPUT"])
+        output.write_text("")
+        selector, = [s for s in self.server["steps"] if s.get("id") == "release"]
+        self.shell(selector, GITHUB_REF_NAME=tag)
+        return output.read_text().splitlines()
+
+    def push(self, version, fail=""):
+        _, tag, push = self.publish["steps"]
+        image = self.publish["env"]["IMAGE"].replace("${{ needs.server.outputs.version }}", version)
+        self.shell(tag, IMAGE=image)
+        self.shell(push, IMAGE=image, GHCR_TOKEN="fixture-token", FAIL=fail)
+
+    def test_version_image(self):
+        self.assertEqual(self.server["outputs"], {
+            "version": "${{ steps.release.outputs.version }}",
+            "archive_id": "${{ steps.archive.outputs.artifact-id }}",
+        })
+        self.assertEqual(self.server["steps"][-1]["id"], "archive")
+        download = self.publish["steps"][0]
+        self.assertRegex(download["uses"], r"^actions/download-artifact@[0-9a-f]{40}$")
+        self.assertEqual(download["with"], {
+            "artifact-ids": "${{ needs.server.outputs.archive_id }}", "merge-multiple": True,
+        })
+        source = f"skv-server:{self.sha}"
+        for version in ["0.1.0", "12.0.34"]:
+            with self.subTest(version=version):
+                self.log.write_text("")
+                self.assertEqual(self.select("v" + version), [f"version={version}"])
+                self.shell(self.server["steps"][-2])
+                self.assertTrue((self.stage / self.archive).is_file())
+                self.push(version)
+                target = f"{self.registry}:{version}"
+                self.assertEqual(self.log.read_text().splitlines(), [
+                    f"build --platform linux/amd64 --tag {source} .", f"save {source}",
+                    f"load --input {self.archive}", f"run --rm {source} --version",
+                    f"load --input {self.archive}", f"tag {source} {target}",
+                    "login ghcr.io --username fixture --password-stdin", f"push {target}",
+                ])
+        app = json.loads((ROOT / "dapp_meta/app.json").read_text())
+        meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
+        self.assertEqual(app["version"], "0.1.0")
+        self.assertEqual(meta["sub_pkgs"]["amd64_docker_image"]["source"],
+                         {"type": "docker-image", "image": f"{self.registry}:{app['version']}"})
+
+    def test_release_boundary(self):
+        for tag in ["daily", "releases/v1.2.3", "1.2.3", "v1.2", "v1.2.3-rc1",
+                    "v01.2.3", "v1.02.3", "v1.2.03", "v1x2x3", "v1.2.3+build"]:
+            with self.subTest(tag=tag):
+                self.assertEqual(self.select(tag), [])
+        # Actions implicitly requires success() for this needs dependency.
+        self.assertEqual(self.publish["needs"], "server")
+        self.assertEqual(self.publish["if"], "github.repository == 'wugren/skv-agent' && "
+                         "needs.server.outputs.version != '' && needs.server.outputs.archive_id != ''")
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        for name in ["server", "shim"]:
+            self.assertNotIn("permissions", self.workflow["jobs"][name])
+        self.assertEqual(self.publish["permissions"], {"packages": "write"})
+        download, tag, push = self.publish["steps"]
+        self.assertNotIn("if", download)
+        self.assertNotIn("GHCR_TOKEN", self.publish["env"])
+        self.assertNotIn("env", tag)
+        self.assertEqual(push["env"], {"GHCR_TOKEN": "${{ secrets.GITHUB_TOKEN }}"})
+        with self.assertRaises(subprocess.CalledProcessError) as error:
+            self.shell(self.server["steps"][-2], FAIL="run")
+        self.assertEqual(error.exception.returncode, 23)
+        self.assertNotIn("push ", self.log.read_text())
+
+    def pack(self, *owner, missing=False):
+        # Exercise the CLI on a private copy. The fake packer returns the AppDoc
+        # passed to PIKG so the tests can inspect the effective publisher.
+        shutil.copytree(ROOT / "dapp_meta", self.stage / "dapp_meta")
+        scripts = self.stage / "scripts"
+        scripts.mkdir()
+        for name in ["package.py", "package.json", "package-lock.json"]:
+            shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+        self.stub("npm", '[[ $1 == ci ]]\necho npm >> "$LOG"')
+        self.stub("node", r"""
+[[ $3 == pikg ]]
+echo "$3 $4" >> "$LOG"
+case "$4" in
+    build) /bin/cp "$5/app.json" app.pikg
+           echo '{"ok":true,"data":{"dist_dir":"dist"}}' ;;
+    pack) echo '{"ok":true,"data":{"validation":"passed","pikg_path":"app.pikg","pikg_digest":"fixture"}}' ;;
+    info) echo '{"ok":true,"data":{"valid":true}}' ;;
+    *) exit 1 ;;
+esac
+""")
+        output = self.stage / "out.pikg"
+        result = subprocess.run([sys.executable, scripts / "package.py", "--pikg", *owner,
+                                 "--output", output], cwd=self.stage, capture_output=True, text=True,
+                                env={**self.env, "FAIL": "image" if missing else ""})
+        inspect = f"image inspect {self.registry}:0.1.0"
+        if missing:
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(output.exists())
+            self.assertEqual(self.log.read_text().splitlines(), [inspect])
+            return
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(),
+                         [inspect, "npm", "pikg build", "pikg pack", "pikg info", inspect])
+        return json.loads(output.read_text())
+
+    def check_owner(self, app, user):
+        self.assertEqual(app["owner"], f"did:bns:{user}")
+        self.assertEqual(app["author"], f"did:bns:{user}")
+        self.assertEqual(app["name"], "skv-agent")
+        self.assertEqual(app["show_name"], "skv-agent")
+        self.assertEqual(app["did"], f"did:bns:skv-agent.{user}")
+
+    def test_default_owner(self):
+        self.check_owner(json.loads((ROOT / "dapp_meta/app.json").read_text()), "wugren")
+        self.check_owner(self.pack(), "wugren")
+        project = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
+        self.assertEqual(project["pikg_file"], "skv-agent-0.1.0.pikg")
+        self.assertEqual(project["sub_pkgs"]["amd64_docker_image"]["source"]["image"],
+                         f"{self.registry}:0.1.0")
+
+    def test_app_identity(self):
+        shell = (ROOT / "src/skv-server/console/index.html").read_text()
+        self.assertIn("<title>skv-agent · ", shell)
+        self.assertEqual(shell.count("<b>skv-agent</b>"), 2)
+        script = (ROOT / "src/skv-server/console/app.js").read_text()
+        self.assertIn(" · skv-agent", script)
+        self.assertNotIn("ssh-agent", script + shell)
+        docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
+        self.assertIn("did:bns:skv-agent.wugren", docs)
+        self.assertIn("--output skv-agent-0.1.0.pikg", docs)
+        self.assertIn("独立部署按浏览器的语言偏好顺序匹配", docs)
+        self.assertIn("BuckyOS 安装优先采用受信桌面提供的语言", docs)
+        for fixture in ("buckyos_container.sh", "buckyos_service.mjs"):
+            body = (ROOT / "tests" / fixture).read_text()
+            self.assertIn("did:bns:skv-agent.skvtest", body)
+            self.assertIn("skv-agent.skvtest.bns.did", body)
+            self.assertNotIn("ssh-agent.skvtest", body)
+
+    def test_owner_override(self):
+        self.check_owner(self.pack("did:bns:skvtest"), "skvtest")
+        for name in ["app.json", "pikg.json"]:
+            self.assertEqual((self.stage / "dapp_meta" / name).read_bytes(),
+                             (ROOT / "dapp_meta" / name).read_bytes())
+
+    def test_release_failures(self):
+        for failure in ["login", "push"]:
+            with self.subTest(failure=failure):
+                self.log.write_text("")
+                with self.assertRaises(subprocess.CalledProcessError) as error:
+                    self.push("0.1.0", fail=failure)
+                self.assertEqual(error.exception.returncode, 23)
+                commands = [line.split()[0] for line in self.log.read_text().splitlines()]
+                self.assertEqual(commands, ["load", "tag", "login"] + (["push"] if failure == "push" else []))
+        self.log.write_text("")
+        self.pack(missing=True)
+
+
+class ImageContract(unittest.TestCase):
+    def test_shared_image(self):
         self.assertEqual((ROOT / ".dockerignore").read_text().splitlines(),
                          ["**", "!src/target/release/skv-server"])
-        subprocess.run(["docker", "build", "--platform", "linux/amd64", "-t", image, ROOT], check=True)
-        self.addCleanup(subprocess.run, ["docker", "image", "rm", image])
-        with gzip.open(archive, "wb", compresslevel=1) as stream:
-            stream.write(subprocess.check_output(["docker", "save", image]))
-        subprocess.run(["docker", "image", "rm", image], check=True)
-        subprocess.run(["docker", "load", "--input", archive], check=True)
+        docker = (ROOT / "Dockerfile").read_text().splitlines()
+        self.assertEqual([line for line in docker if line.startswith(("FROM ", "COPY ", "ADD "))],
+                         ["FROM ubuntu:24.04", "COPY src/target/release/skv-server /usr/local/bin/skv-server"])
+        self.assertFalse(any("ca-certificates" in line for line in docker))
+        self.assertIn("USER 10001:10001", docker)
+        self.assertIn("ENV SKV_CONTAINER=1", docker)
+        self.assertIn("EXPOSE 8080", docker)
+        self.assertIn('ENTRYPOINT ["/usr/local/bin/skv-server"]', docker)
+        self.assertFalse(any(line.startswith("CMD ") for line in docker))
+        docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
+        meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
+        tag = meta["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
+        self.assertIn(f'image={tag}\ndocker pull "$image"', docs)
+        self.assertNotIn("docker tag ", docs)
+        self.assertIn(f'image={tag}\n', (ROOT / "tests/buckyos_container.sh").read_text())
+        self.assertIn(f'python scripts/package.py --pikg --output {meta["pikg_file"]}', docs)
+        self.assertIn('--pikg "$PUBLISHER_DID"', docs)
+        self.assertIn("--config /var/lib/skv-server/config.yaml", docs)
+        self.assertIn("127.0.0.1:8080:8080", docs)
+        self.assertNotIn("docker build ", docs)
+        self.assertNotIn("docker run --rm --network host", docs)
+
+
+class ServerDV(unittest.TestCase):
+    def test_image(self):
+        archive = ROOT / "skv-server-linux-amd64.tar.gz"
+        image = "skv-server:" + subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        loaded = subprocess.check_output(["docker", "load", "--input", archive], text=True)
+        self.assertIn(image, loaded)
         run = ["docker", "run", "--rm", "--network=none"]
         version = subprocess.check_output([*run, image, "--version"], text=True)
         self.assertEqual(version.strip(), f"skv-server {VERSION}")
         binary = subprocess.check_output([*run, "--entrypoint", "cat", image, "/usr/local/bin/skv-server"])
-        for asset in ["secure-channel.js", "tls.js", "tls_bg.wasm"]:
-            data = (ROOT / "src/tls-wasm/pkg" / asset).read_bytes()
+        for asset in ["secure-channel.js", "tls.js", "tls_bg.wasm", "buckyos.js"]:
+            data = (ROOT / "src/skv-server/console/wasm" / asset).read_bytes()
             self.assertTrue(data and data in binary, asset)
 
 
@@ -305,7 +544,8 @@ class ShimDV(unittest.TestCase):
         # dpkg removes ordinary payload files on remove, but retains conffiles.
         control = self.home / "control"
         subprocess.run(["dpkg-deb", "--control", self.deb, control], check=True)
-        self.assertEqual(files(control), {"control"})
+        self.assertEqual(files(control), {"control", "postinst"})
+        self.assertEqual((control / "postinst").stat().st_mode & 0o777, 0o755)
         profile = self.root / PROFILE
         self.assertFalse(profile.is_symlink())
         self.assertEqual(profile.stat().st_mode & 0o7777, 0o644)
@@ -343,16 +583,16 @@ class ShimDV(unittest.TestCase):
                     shim.kill()
 
     def test_rejections(self):
-        def rejected():
-            result = subprocess.run([self.shim], env=self.env, capture_output=True, text=True, timeout=5)
+        def rejected(*args):
+            result = subprocess.run([self.shim, *args], env=self.env, capture_output=True, text=True, timeout=5)
             self.assertNotEqual(result.returncode, 0)
             self.assertNotIn("listening on", result.stderr)
             self.assertNotIn("synthetic-secret", result.stdout + result.stderr)
 
-        rejected()
+        rejected("--config", self.config)
         self.assertFalse(any(self.home.rglob("*.sock")))
         self.configure("synthetic-secret")
-        rejected()
+        rejected("--config", self.config)
         self.assertFalse(self.endpoint.exists())
         with self.listening(signal.SIGTERM):
             before = self.endpoint.stat()

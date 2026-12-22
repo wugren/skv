@@ -9,17 +9,80 @@
 | Vault、网关、客户端 shim 与本地接入 | 服务端 HTTP 与 shim 本地接入已实现；设计基线见远程签名方案 | [设计基线](../远程签名SSH-Agent实现方案.md) |
 | 管理台 | 服务端内嵌页面，同源调用账号和管理接口。静态原型仅用于演示 | [交互页面](../../src/skv-server/console/index.html) · [静态原型](../ssh-agent-console.html) |
 
-Cargo workspace 位于 `src/`。调试和打包前请先安装 Python 3、Rust、Cargo 和本机编译环境。脚本会检查当前 Rust 工具链的 `wasm32-unknown-unknown` 目标、支持 wasm32 的 clang、llvm-ar 和匹配项目版本的 wasm-bindgen CLI。工具齐全时直接构建。缺少可自动安装的工具时，脚本会列出版本、来源和位置并询问一次。输入 `y` 或 `yes` 后才会下载、安装并继续本次构建。回车、拒绝、输入中断或无交互终端时，脚本会提示手动安装方法并以非零状态退出。授权仅限本次。
+发行镜像和安装包统一由 GitHub Actions [标签构建](#标签构建和下载)生成。以下工具用于开发调试。Cargo workspace 位于 `src/`。调试前请先安装 Python 3、Rust、Cargo 和本机编译环境。脚本会检查当前 Rust 工具链的 `wasm32-unknown-unknown` 目标、支持 wasm32 的 clang、llvm-ar 和匹配项目版本的 wasm-bindgen CLI。工具齐全时直接构建。缺少可自动安装的工具时，脚本会列出版本、来源和位置并询问一次。输入 `y` 或 `yes` 后才会下载、安装并继续本次构建。回车、拒绝、输入中断或无交互终端时，脚本会提示手动安装方法并以非零状态退出。授权仅限本次。
 
 Rust 目标由 rustup 安装到当前工具链。Windows x64 使用上游发布的 wasm-bindgen 和 LLVM 压缩包，校验 SHA-256 后解压到 `%LOCALAPPDATA%\ssh-agent\tools` 下的版本目录。LLVM 下载约 943 MB，已有可用的 clang 和 llvm-ar 时无需下载。其他平台通过 Cargo 安装 CLI，默认缓存位于 `~/.cache/ssh-agent/tools`，需自行准备 LLVM。删除对应版本目录即可清理缓存。脚本不会修改全局 PATH。
 
 离线或非交互构建请预先运行 `rustup target add wasm32-unknown-unknown` 和 `cargo install wasm-bindgen-cli --version 0.2.130 --locked`，并将所需工具加入 PATH。可通过 `WASM_BINDGEN`、`CC_wasm32_unknown_unknown` 和 `AR_wasm32_unknown_unknown` 指定工具路径。显式指定的工具无效时构建会停止，需修正或取消对应设置。
 
-从仓库根执行 `python scripts/package.py` 构建发布版，或加 `--debug` 构建调试版。脚本调用 `src/tls-wasm/build.py` 构建浏览器包，将同批 `secure-channel.js`、`tls.js`、`tls_bg.wasm` 从 `src/tls-wasm/pkg/` 复制到 `src/skv-server/console/wasm/` 后再编译服务端。生成和复制的资源不提交，禁止手改。单独执行 Cargo 工作区构建或测试前先执行 `python scripts/package.py --assets-only`。只构建 shim 可直接执行 `cargo build --manifest-path src/Cargo.toml --locked -p skv-shim`。两端命令行参数由 clap 解析，均支持 `--help` 与 `--version`：`skv-server --help` 列出服务端描述及 `--config <yaml-or-json-file>`、`--version` 的说明；`skv-shim --help` 列出默认启动及 `add`、`remove`、`refresh` 子命令描述，各子命令也支持 `<子命令> --help` 查看该命令与 `host`、`--config <path>` 参数说明。`skv-server --config <配置文件>` 在回环地址启动管理服务，默认端口为 `8080`。
+从仓库根执行 `python scripts/package.py --debug` 构建调试版。脚本调用 `src/tls-wasm/build.py` 构建浏览器包，将同批 `secure-channel.js`、`tls.js`、`tls_bg.wasm` 从 `src/tls-wasm/pkg/` 复制到 `src/skv-server/console/wasm/` 后再编译服务端。生成和复制的资源不提交，禁止手改。单独执行 Cargo 工作区构建或测试前先执行 `python scripts/package.py --assets-only`。只构建 shim 可直接执行 `cargo build --manifest-path src/Cargo.toml --locked -p skv-shim`。两端命令行参数由 clap 解析，均支持 `--help` 与 `--version`：`skv-server --help` 列出服务端描述及 `--config <yaml-or-json-file>`、`--version` 的说明；`skv-shim --help` 列出默认启动及 `connect`、`add`、`remove`、`refresh` 子命令描述，各子命令也支持 `<子命令> --help` 查看该命令与 `host`、`--config <path>` 参数说明。裸机运行 `skv-server --config <配置文件>` 默认在回环地址启动管理服务，默认端口为 `8080`。
 
-启动管理服务后访问 [本地管理台](http://127.0.0.1:8080/)，自定义端口时使用配置中的端口。固定的页面和 `/console/` 下的静态资源由 [console.rs](../../src/skv-server/src/console.rs) 编译时嵌入，更新页面后需重新构建服务。登录使用配置中的管理员账号。访问和刷新令牌仅保存在页面内存，刷新浏览器需重新登录。页面内的刷新按钮重新查询数据。退出清除当前页面会话，服务端没有注销接口。
+### 同一个镜像的两种部署方式
 
-管理台提供概览、托管密钥与加密备份恢复、客户端授权、签名日志、告警通道、审计查询。不可用的服务会显示提示。签发或轮换客户端凭据后请立即保存，关闭弹窗后无法再次查看完整凭据。客户端授权列表操作列提供启用/停用、编辑（非已吊销）、详情与删除按钮；点击编辑或详情先加载最新详情，详情以居中模态框展示。编辑弹窗可修改名称、环境、有效期、权限、密钥白名单、来源白名单、设备 ID 与速率限制，保存后立即生效并使编辑前建立的会话绑定失效，凭据 token 保持不变；已吊销凭据不提供编辑。删除前弹出确认对话框，确认后永久移除该凭据记录并立即使对应客户端失效，取消不提交；删除成功后刷新列表。告警试发会实际发送通知。写入结果不确定时先刷新核对，若提示操作已生效但审计未确认，请勿重复提交。登录使用 WebCrypto 计算约定的双重摘要并验证服务端证明，缺少 `crypto.subtle` 时拒绝提交；刷新只使用登录时固定的公钥验签，失败即清空会话重新登录。托管密钥页或密钥详情、生成、删除、备份、恢复以及客户端授权“从托管密钥添加”遇到密钥库锁定或未初始化时，在页面或共享弹窗中提示输入解锁口令或设置并确认新口令，通过内层 TLS 安全通道提交，成功后重新加载当前页面数据，写操作不自动重放。口令只存在于当前表单和必要的加解密内存，关闭弹窗、切页、退出或会话失效即清空，不进入 URL、浏览器存储、日志或提示。
+[GitHub Actions](#标签构建和下载) 在 Ubuntu 24.04 上使用 Node.js 24 和 `python3 scripts/package.py --buckyos-web`，按 `scripts/package-lock.json` 执行 `npm ci`，将 BuckyOS 浏览器 SDK、管理台和内层 TLS 的 WASM 编译进服务端。Docker 只从仓库复制已编译的程序。独立运行无需连接 BuckyOS。
+
+正式版本发布成功后，在 Linux amd64 上从 GHCR 拉取镜像。私有包需先用有读取权限的账号登录 `ghcr.io`。以下以 `v0.1.0` 为例，两种部署方式都可以使用该镜像。
+
+```sh
+image=ghcr.io/wugren/skv-agent:0.1.0
+docker pull "$image"
+docker run --rm "$image" --version
+docker image inspect --format '{{.Id}}' "$image"
+```
+
+独立部署也可以从 Actions 下载并解压 `skv-server-linux-amd64`，导入相同构建的归档。
+
+```sh
+docker load --input skv-server-linux-amd64.tar.gz
+```
+
+使用归档时，将 `COMMIT_SHA` 设为导入时显示的 `skv-server:<完整提交 SHA>` 中的完整 SHA，并与工作流提交核对。
+
+```sh
+image="skv-server:$COMMIT_SHA"
+docker run --rm "$image" --version
+docker image inspect --format '{{.Id}}' "$image"
+```
+
+**独立部署**。将 `SKV_DATA` 设为宿主机私有目录的绝对路径，例如 `$HOME/skv-server`。按[服务端启动配置](#独立模式的服务端启动配置)将[配置示例](../../src/skv-server/config.example.yaml)放入该目录，改名为 `config.yaml`，设置独立管理员密码。挂载整个目录以持久化数据库、签发密钥及默认的 `data/vault.skv`。镜像以非 root 用户 `10001:10001` 运行，须允许该用户读写目录和已有数据。若沿用专用非 root 服务账号，可在该账号下添加 `--user "$(id -u):$(id -g)"` 匹配原属主，保持目录私有。
+
+镜像不再提供默认配置参数，必须显式传入 `--config`。镜像内置 `SKV_CONTAINER=1`，服务在容器内绑定所有 IPv4 接口，默认端口为 8080。禁止使用主机网络。只向宿主机回环发布端口，跨机访问请在前面部署 HTTPS 网关。
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$SKV_DATA,dst=/var/lib/skv-server" \
+  "$image" --config /var/lib/skv-server/config.yaml
+```
+
+已有部署须保持原配置文件名、挂载路径和工作目录。原先挂载到 `/data` 的实例继续用 `dst=/data`，在镜像名之前加 `--workdir /data`，之后传 `--config /data/config.yaml`，沿用原 `vault.path`（例如 `/data/vault/vault.skv`）。
+
+**管理台语言**。skv-agent 支持简体中文、繁体中文、英语、日语、韩语、法语、德语、西班牙语、俄语和阿拉伯语。账号、密钥名称和原始日志保留原文。
+
+- **独立部署**。首次访问时，独立部署按浏览器的语言偏好顺序匹配。可在登录页或登录后的管理台切换语言，无需重新登录。当前浏览器会为该站点记住选择，选回“跟随浏览器”即可清除偏好。浏览器禁用本地存储时，切换只在当前页面生效。
+- **BuckyOS**。BuckyOS 安装优先采用受信桌面提供的语言，其次采用可读取的当前账号语言。无论从桌面打开还是直接访问应用，管理台都不提供语言选择器，也不读取独立部署的语言偏好。平台语言不可用时按浏览器偏好匹配。
+
+两种部署都在没有匹配语言时使用英语。应用从旧名称 ssh-agent 更名后使用新的应用 DID，旧实例及其数据保留原状，不会自动迁移。
+
+**安装到 BuckyOS**。拉取上方 GHCR 版本镜像，在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的本地镜像，默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv-agent.wugren`。
+
+```sh
+python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
+```
+
+其他发布者可用 `--pikg "$PUBLISHER_DID"` 指定自己的单标签 BNS DID。脚本仅在临时目录更新发布者、作者及对应的应用 DID，检查打包前后镜像 ID 一致并校验包。请使用新的输出文件名，核对并保留镜像 ID 和包摘要。通过目标 Zone 的应用安装器导入该包，由将要管理此实例的用户安装。发布者和安装者可为不同主体。
+
+- App 不传 `--config`。节点按 BuckyOS 的 `src/kernel/node_daemon/src/app_loader.rs` 注入 `BUCKYOS_APP_DID`、`BUCKYOS_APP_ID`、`BUCKYOS_APP_INSTANCE_ID`、`BUCKYOS_OWNER_USER_ID`、`BUCKYOS_APP_TOKEN`、`BUCKYOS_ZONE_CONFIG`、`BUCKYOS_HOST_GATEWAY` 和 `BUCKYOS_DATA_DIR`。实例 ID 必须是 `<app_id>@<安装者>`。混用本地配置、标记不完整、平台初始化失败都停止启动。服务通过受信任的内部网关 3180 端口调用 Verify Hub 和 Control Panel，必须隔离这段 HTTP 链路。禁止在镜像、日志、手工配置中放入运行时令牌。
+- 单个 `www` Web 端点映射容器 HTTP 8080，`scope` 为空字符串，`allow_guest` 为真。确认安装后的网关仍允许访客请求到达应用，否则无 Cookie 的 shim 会被重定向。对外仅开放受信任的 HTTPS 域名，保留 Authorization、Host、Origin、WebSocket 升级和平台的 `/sso_refresh` 路由。用宿主机防火墙或网络策略限制映射端口只供网关访问，尤其要检查 Docker 发布端口的转发规则。从外部网络验证直连失败后再接入真实密钥。
+- 两种 Docker 部署均需绑定支持文件锁的宿主机 ext4 私有目录，确保容器用户（默认 `10001:10001`）可读写该目录及已有数据。容器可写层或其他文件系统可能在首次保存密钥时失败。App 使用实例独占的持久目录，保留 `config.yaml.sqlite3`、`admin-signing.der`、`vault/vault.skv` 和配套文件。升级前停止旧实例并完整备份。回退时用原镜像、原启动参数及对应的目录备份，禁止两个实例共用目录。独立模式和 App 不自动互迁。重启后重新登录并按需解锁。
+- 匿名访问仅提供登录页、静态资源、登录入口和最小模式信息。`GET /account/auth_config` 返回 `{"mode":"local"}` 或 `{"mode":"buckyos","app_id":"…"}`。只有 App 注册 `POST /account/buckyos_login`，要求 Bearer 用户会话和 `X-SKV-Login-Nonce`（32 字节随机数，无填充 Base64url）。返回 `subject`、`session`、`expires_at`（Unix 秒）、`proof_public_key` 和 `signature`。失败按格式、令牌、授权、限流和上游不可用分别返回 400、401、403、429、503。限流按直连地址每分钟 30 次，同一代理后的用户共享配额。
+- 管理台只在 Zone 的 HTTPS 子域使用平台登录，并只允许该 Zone 的 `https://sys.<zone_host>` 嵌入。首次信任依赖网关可靠分发页面、脚本和 WASM。服务在管理台脚本中提供当前进程证明公钥、Zone 域名和实例摘要，浏览器以它们核对登录响应和内层 TLS。能替换整个页面的网关也能替换信任信息。禁止跨实例缓存或改写资源。
+- App 只授权本 Zone 未受限且有效的实例安装者。服务初始化使用应用断言，用户交换和续期均重新核验用户令牌、目标和当前账号。管理会话最多 300 秒，且不超过上游到期时间。退出清理本页会话，保留平台登录。停用账号不会立即中断已签发的管理会话，平台注销也不保证立即吊销仍有效的平台 JWT。登录不自动初始化或解锁 Vault，签名 API 始终要求独立的客户端凭据。
+
+### 管理台使用
+
+启动管理服务后访问 [本地管理台](http://127.0.0.1:8080/)，自定义端口时使用配置中的端口。固定的页面和 `/console/` 下的静态资源由 [console.rs](../../src/skv-server/src/console.rs) 编译时嵌入，更新页面后需重新构建服务。独立模式登录使用配置中的管理员账号。访问和刷新令牌仅保存在页面内存，刷新浏览器需重新登录。页面内的刷新按钮重新查询数据。退出清除当前页面会话，服务端没有注销接口。
+
+管理台提供概览、托管密钥与加密备份恢复、客户端授权、签名日志、告警通道、审计查询。不可用的服务会显示提示。签发或轮换客户端凭据后请立即保存，关闭弹窗后无法再次查看完整凭据。客户端授权列表操作列提供启用/停用、编辑（非已吊销）、详情与删除按钮；点击编辑或详情先加载最新详情，详情以居中模态框展示。编辑弹窗可修改名称、环境、有效期、权限、密钥白名单、来源白名单、设备 ID 与速率限制，保存后立即生效并使编辑前建立的会话绑定失效，凭据 token 保持不变；已吊销凭据不提供编辑。删除前弹出确认对话框，确认后永久移除该凭据记录并立即使对应客户端失效，取消不提交；删除成功后刷新列表。告警试发会实际发送通知。写入结果不确定时先刷新核对，若提示操作已生效但审计未确认，请勿重复提交。独立模式登录使用 WebCrypto 计算约定的双重摘要并验证服务端证明，缺少 `crypto.subtle` 时拒绝提交；刷新只使用登录时固定的公钥验签，失败即清空会话重新登录。托管密钥页或密钥详情、生成、删除、备份、恢复以及客户端授权“从托管密钥添加”遇到密钥库锁定或未初始化时，在页面或共享弹窗中提示输入解锁口令或设置并确认新口令，通过内层 TLS 安全通道提交，成功后重新加载当前页面数据，写操作不自动重放。口令只存在于当前表单和必要的加解密内存，关闭弹窗、切页、退出或会话失效即清空，不进入 URL、浏览器存储、日志或提示。
 
 默认项目回归包含原型静态 smoke（`dv`）。独立密钥库另外有 Rust 模块级测试与 Linux ext4 虚拟机断电恢复验证，不覆盖浏览器交互、实际 SSH 联通性或其他平台的写入语义。
 
@@ -33,11 +96,11 @@ Rust 目标由 rustup 安装到当前工具链。Windows x64 使用上游发布�
 
 `alarm` 提供统一异步发送接口、飞书/Lark、企业微信和 SMTP 适配器，以及基于可信设备上下文的独立规则决策。内置加载器随管理器启动注册，扩展通道在启动前通过各自的静态 `register()` 注册。装配方为一个逻辑数据库打开一个管理器，SQLite 恢复多实例配置与启停状态。Webhook 环境变量存放完整 URL，SMTP 环境变量存放含 `username` 和 `password` 的 JSON，两类引用名均以 `SKV_ALARM_` 开头。飞书/Lark 使用与该适配器兼容的自定义文本机器人配置，邮件使用隐式 TLS 465 或强制 STARTTLS。管理端通过 `admin_api` 提供通道创建、摘要列表、启停和试发；规则、下发设置与已知问题尚未暴露管理操作，签名链仍未接入。
 
-`skv_server` 导出 `HyperHttpServer` 和 `HttpServerConfig`。服务入口在共享实例上调用 `account::register_with_login_listener`，无监听需求的调用方仍可使用 `account::register`；两种入口都执行同一套摘要登录、服务端证明和验签刷新契约。`POST /account/login` 使用 `user_name`、`timestamp`、`password`、`login_nonce`：`login_nonce` 为 32 字节安全随机数的无填充 Base64url；`password` 为 64 位小写十六进制最终摘要 `hex_lower(SHA-256(D || ASCII(decimal(timestamp))))`，其中内层 `D = SHA-256(UTF8(管理员密码))` 由服务端启动时从配置口令生成并只保存在零化内存。服务端用自身 Unix 整秒先拒绝未来时间戳，再要求 `0 <= now - timestamp <= 30`（恰好 30 秒有效）；同一进程内同一管理员和时间戳只允许一次正确验证通过，错误摘要不占位，容量不足拒绝新登录，重启清空记录。旧客户端、缺失或非法随机数、明文密码、毫秒时间戳以及过期或重复请求均不签发令牌。成功响应 `result` 仍含 `session` 和 `refresh_session`，并增加 `proof_public_key` 和 `server_proof`：证明以 `D` 为 IKM、`login_nonce` 原始字节为 salt、`ASCII("skv-login-v1/server-proof")` 为 info 经 HKDF-SHA-256 得到 32 字节密钥 `K`，再对 `F("skv-login-v1", user_name, timestamp, login_nonce, SHA-256(session), SHA-256(refresh_session), proof_public_key)` 做 HMAC-SHA-256；所有二进制字段统一使用无填充规范 Base64url，`F` 为各字段加 2 字节大端长度前缀后按顺序拼接（字符串取 UTF-8，整数取规范十进制 ASCII，密钥、摘要和随机数取解码后的原始字节）。`proof_public_key` 是当前进程独立随机生成的 ECDSA P-256 未压缩公钥（65 字节），独立于管理员 JWT Ed25519 密钥和 SSH 密钥，重启换钥。`POST /account/refresh_session` 保留原 Bearer 刷新令牌，必须额外携带 `X-SKV-Refresh-Nonce`（新的 32 字节随机数 Base64url）；成功响应增加 `result.refresh_signature`，为同一证明私钥对 `F("skv-refresh-v1", refresh_nonce, SHA-256(old_refresh), SHA-256(new_session), SHA-256(returned_refresh))` 的 ECDSA P-256/SHA-256 签名（64 字节大端 `r||s`）。管理台验证登录证明后才采用令牌并固定公钥，刷新只用该公钥验签，失败即清空会话要求重新登录。登录与刷新响应仍使用 HTTP 200 的 `err`/`msg`/`result` 信封，业务错误码沿用库约定且不返回令牌。账号查询要求有效业务 JWT。登录与按请求体查询账号的 JSON 上限为 64 KiB，登录限流优先采用 `X-Real-IP`，并在读请求体前检查限额。
+独立模式下，`skv_server` 导出 `HyperHttpServer` 和 `HttpServerConfig`。服务入口在共享实例上调用 `account::register_with_login_listener`，无监听需求的调用方仍可使用 `account::register`；两种入口都执行同一套摘要登录、服务端证明和验签刷新契约。`POST /account/login` 使用 `user_name`、`timestamp`、`password`、`login_nonce`：`login_nonce` 为 32 字节安全随机数的无填充 Base64url；`password` 为 64 位小写十六进制最终摘要 `hex_lower(SHA-256(D || ASCII(decimal(timestamp))))`，其中内层 `D = SHA-256(UTF8(管理员密码))` 由服务端启动时从配置口令生成并只保存在零化内存。服务端用自身 Unix 整秒先拒绝未来时间戳，再要求 `0 <= now - timestamp <= 30`（恰好 30 秒有效）；同一进程内同一管理员和时间戳只允许一次正确验证通过，错误摘要不占位，容量不足拒绝新登录，重启清空记录。旧客户端、缺失或非法随机数、明文密码、毫秒时间戳以及过期或重复请求均不签发令牌。成功响应 `result` 仍含 `session` 和 `refresh_session`，并增加 `proof_public_key` 和 `server_proof`：证明以 `D` 为 IKM、`login_nonce` 原始字节为 salt、`ASCII("skv-login-v1/server-proof")` 为 info 经 HKDF-SHA-256 得到 32 字节密钥 `K`，再对 `F("skv-login-v1", user_name, timestamp, login_nonce, SHA-256(session), SHA-256(refresh_session), proof_public_key)` 做 HMAC-SHA-256；所有二进制字段统一使用无填充规范 Base64url，`F` 为各字段加 2 字节大端长度前缀后按顺序拼接（字符串取 UTF-8，整数取规范十进制 ASCII，密钥、摘要和随机数取解码后的原始字节）。`proof_public_key` 是当前进程独立随机生成的 ECDSA P-256 未压缩公钥（65 字节），独立于管理员 JWT Ed25519 密钥和 SSH 密钥，重启换钥。`POST /account/refresh_session` 保留原 Bearer 刷新令牌，必须额外携带 `X-SKV-Refresh-Nonce`（新的 32 字节随机数 Base64url）；成功响应增加 `result.refresh_signature`，为同一证明私钥对 `F("skv-refresh-v1", refresh_nonce, SHA-256(old_refresh), SHA-256(new_session), SHA-256(returned_refresh))` 的 ECDSA P-256/SHA-256 签名（64 字节大端 `r||s`）。管理台验证登录证明后才采用令牌并固定公钥，刷新只用该公钥验签，失败即清空会话要求重新登录。登录与刷新响应仍使用 HTTP 200 的 `err`/`msg`/`result` 信封，业务错误码沿用库约定且不返回令牌。账号查询要求有效业务 JWT。登录与按请求体查询账号的 JSON 上限为 64 KiB，登录限流优先采用 `X-Real-IP`，并在读请求体前检查限额。
 
-账号端点使用库的原生响应，成功和账号错误均为 HTTP 200。客户端读取 `err` 字段，值为 0 表示成功，超额时返回 `TooManyRequests` 对应的错误码。登录和按请求体查询账号的 JSON 上限为 64 KiB。
+独立模式的账号端点使用库的原生响应，成功和账号错误均为 HTTP 200。客户端读取 `err` 字段，值为 0 表示成功，超额时返回 `TooManyRequests` 对应的错误码。登录和按请求体查询账号的 JSON 上限为 64 KiB。
 
-### 服务端启动配置
+### 独立模式的服务端启动配置
 
 以 `--config` 启动时，服务端通过 `sfo-log` 将带 UTC 时间和级别的运行日志写到标准错误流，不创建日志文件。`INFO` 显示启动和组件状态、绑定成功后的监听地址、登录成功及已写入审计的管理动作类别。`WARN` 提示登录失败、密钥库不可用或数据库重试。`ERROR` 提示启动失败、审计异常或高优先级告警投递失败。审计异常时，相关业务操作可能已经生效。
 
@@ -47,7 +110,7 @@ Rust 目标由 rustup 安装到当前工具链。Windows x64 使用上游发布�
 
 配置文件上限为 64 KiB。建议使用 UTF-8 YAML，口令、路径和十六进制字符串建议加引号。按内容读取，原 JSON 文件可继续使用，管理接口仍使用 JSON。**已有部署可保留原配置文件路径**，即使将内容改成 YAML 也可沿用原数据库。将 `config.json` 改名为 `config.yaml` 会让服务使用 `config.yaml.sqlite3`，不会自动迁移 `config.json.sqlite3` 中的数据。
 
-启动配置的 `account` 对象需要 `username`、`password`，`login_rate_limit` 对象需要正数 `window_seconds`、`max_attempts`。`port` 缺省为 `8080`。顶层可选 `environment`、`region` 字符串仅用于概览展示：去除首尾空白后空串视为缺失，非空时最长 64 字符且不得含控制字符，否则启动失败。可选 `vault` 对象包含可选 `path` 与可选 `kdf`。`path` 缺省为当前工作目录下的 `data/vault.skv`，相对路径按进程工作目录解释。`kdf.memory_mib` 控制新建密钥库与新导出备份的 Argon2id 内存成本，缺省 62 MiB（`m_cost = 63,488` KiB），允许 1..1024 MiB，`t=4`、`p=4` 固定；非法值按 `invalid server configuration` 启动失败，发生在创建数据库与密钥库之前。打开既有密钥库或导入既有备份时按文件头记录的 `salt/m_cost/p_cost/t_cost` 参数派生，并在分配派生内存前完成规范格式、1..1024 MiB 范围与固定 `t/p` 校验，因此兼容旧 1 GiB 文件且不改写文件、不要求迁移。启动阶段不读取口令、不创建目录或密钥库文件，口令通过管理员安全通道提交解锁，且只保存在进程内存中，服务重启后重新锁定。已移除 `vault.passphrase`、`vault.mode` 与 `client_credentials` 配置项，仍包含这些字段的旧配置按未知字段启动失败，不自动迁移。配置及账号初始化成功后，程序绑定 `127.0.0.1`。密钥库未解锁或未初始化时管理认证与其他管理页面仍可用，密钥与备份恢复接口返回 HTTP 423 及当前状态；在支持的文件系统上首次真正保存（创建密钥或恢复导入）时才创建父目录与密钥库文件。配置错误不会创建、重置或覆盖密钥库。部署侧 HTTPS、Vault 和 SSH 签名属于各自的服务边界。
+启动配置的 `account` 对象需要 `username`、`password`，`login_rate_limit` 对象需要正数 `window_seconds`、`max_attempts`。`port` 缺省为 `8080`。顶层可选 `environment`、`region` 字符串仅用于概览展示：去除首尾空白后空串视为缺失，非空时最长 64 字符且不得含控制字符，否则启动失败。可选 `vault` 对象包含可选 `path` 与可选 `kdf`。`path` 缺省为当前工作目录下的 `data/vault.skv`，相对路径按进程工作目录解释。`kdf.memory_mib` 控制新建密钥库与新导出备份的 Argon2id 内存成本，缺省 62 MiB（`m_cost = 63,488` KiB），允许 1..1024 MiB，`t=4`、`p=4` 固定；非法值按 `invalid server configuration` 启动失败，发生在创建数据库与密钥库之前。打开既有密钥库或导入既有备份时按文件头记录的 `salt/m_cost/p_cost/t_cost` 参数派生，并在分配派生内存前完成规范格式、1..1024 MiB 范围与固定 `t/p` 校验，因此兼容旧 1 GiB 文件且不改写文件、不要求迁移。启动阶段不读取口令、不创建目录或密钥库文件，口令通过管理员安全通道提交解锁，且只保存在进程内存中，服务重启后重新锁定。已移除 `vault.passphrase`、`vault.mode` 与 `client_credentials` 配置项，仍包含这些字段的旧配置按未知字段启动失败，不自动迁移。配置及账号初始化成功后，程序默认绑定 `127.0.0.1`，容器中设置 `SKV_CONTAINER=1` 时绑定 `0.0.0.0`。密钥库未解锁或未初始化时管理认证与其他管理页面仍可用，密钥与备份恢复接口返回 HTTP 423 及当前状态；在支持的文件系统上首次真正保存（创建密钥或恢复导入）时才创建父目录与密钥库文件。配置错误不会创建、重置或覆盖密钥库。部署侧 HTTPS、Vault 和 SSH 签名属于各自的服务边界。
 
 #### 管理员 JWT 签名密钥
 
@@ -69,8 +132,8 @@ Rust 目标由 rustup 安装到当前工具链。Windows x64 使用上游发布�
 
 签名日志的两个 GET 接口也要求唯一的管理员 Bearer 访问令牌，响应禁用缓存。参数错误返回 400，未授权返回 401，存储不可用返回 503。
 
-- `/api/admin/v1/sign-logs` 必填毫秒时间范围 `from_ms`（含）和 `to_ms`（不含）。可选精确筛选项为 `outcome`（success、denied、error）、`client_id` 和 `key_id`（32 位十六进制）、`source_ip`、`reason_code`（access_denied、key_unavailable、service_failure）。`limit` 默认 100，范围 1 至 500。返回 `entries`，按时间和日志 ID 倒序。保持筛选条件，把 `next_cursor` 作为下页的 `cursor`，末页为 null。
-- `/api/admin/v1/sign-logs/{log_id}` 使用列表中的正整数日志 ID。未找到或非签名事件返回 404。详情和列表行均只含 `log_id`、`occurred_at_ms`、`event_kind`（sign_request）、`outcome`、`client_id`、`key_id`、`source_ip`、`duration_ms`、`reason_code` 和 `signing_mode`（`bound`/`unbound`；非签名事件为 null），缺失值为 null。CSV 导出在原有列末尾追加 `signing_mode` 列；既有审计表与审计动作不变。项目未正式发布，不迁移或兼容缺少 `signing_mode` 列的旧本地诊断库，如有需要由使用方重建诊断数据库。
+- `/api/admin/v1/sign-logs` 必填毫秒时间范围 `from_ms`（含）和 `to_ms`（不含）。可选精确筛选项为 `outcome`（success、denied、error）、`client_id` 和 `key_id`（32 位十六进制）、`source_ip`、`reason_code`（access_denied、vault_locked、vault_uninitialized、service_failure；旧 key_unavailable 已移除，筛选返回 400）。`limit` 默认 100，范围 1 至 500。返回 `entries`，按时间和日志 ID 倒序。保持筛选条件，把 `next_cursor` 作为下页的 `cursor`，末页为 null。
+- `/api/admin/v1/sign-logs/{log_id}` 使用列表中的正整数日志 ID。未找到或非签名事件返回 404。详情和列表行均只含 `log_id`、`occurred_at_ms`、`event_kind`（sign_request）、`outcome`、`client_id`、`key_id`、`source_ip`、`duration_ms`、`reason_code` 和 `signing_mode`（`bound`/`unbound`；`/keys` 未解锁失败记录为 null；非签名事件为 null），缺失值为 null。CSV 导出在原有列末尾追加 `signing_mode` 列，空模式输出空字符串；既有审计表与审计动作不变。管理台签名日志列表“结果”列在 denied/error 时同时显示对应原因文案，原因筛选与详情使用新原因码。项目未正式发布，不迁移或兼容旧本地诊断表（旧原因码或签名模式约束），如有需要由使用方重建诊断数据库。
 
 托管密钥管理接口也要求唯一的管理员 Bearer 访问令牌，响应禁用缓存，失败只返回标准错误。参数错误、无效密钥标识或未支持的算法返回 400，未知密钥返回 404，状态冲突返回 409，密钥库未解锁或未初始化返回 423 及 `state`（`uninitialized`/`locked`），其他密钥库不可用或提交结果不确定返回 503。创建和删除成功后在 500 毫秒内同步写审计；审计失败时返回 503，并以 `operation_completed` 和 `key_id` 说明密钥库变更已生效。
 
@@ -150,21 +213,35 @@ RSA 的公钥和筛选类型为 `ssh-rsa`。导入仅接受未加密 OpenSSH 单
 - `GET /api/agent/v1/keys`：需要 `list_keys` 与 `sign`。返回当前凭据允许使用且未过期的托管密钥数组 `keys`，每项含 `key_id`（32 位小写十六进制）、`algorithm`、`public_key_blob`（无填充 Base64url）和 `comment`，不返回内部别名。无查询参数和请求体。
 - `POST /api/agent/v1/bindings`：需要 `sign`，使用 `application/json`。字段为 `host_key_blob`、`ssh_session_id`、`host_signature`（无填充 Base64url 二进制）和 `is_forwarding`（布尔）。仅支持 Ed25519 与 ECDSA P-256 主机公钥；校验主机对原始 SSH 会话标识的签名并拒绝转发。返回 `binding_id` 与 Unix 秒 `expires_at`，绑定最长 300 秒且不超过凭据有效期，仅驻留服务端内存，重启全部失效。同一凭据版本重复绑定同一会话返回 409。
 - `POST /api/agent/v1/sign`：使用 `application/json`。`binding_id` 可选，其余字段为 `public_key_blob`、`data`（原始 SSH 待签登录数据的无填充 Base64url）和 `flags`（Ed25519 和 P-256 为 0，RSA 仅接受 2 或 4）。提供 `binding_id` 时需要 `sign`，绑定须属于当前凭据 ID、客户端与凭据 revision 且未过期；`data` 须为普通 `publickey` 或 `publickey-hostbound-v00@openssh.com` 用户认证请求原文，包含匹配绑定的会话标识 SSH string、消息类型、用户名、`ssh-connection`、签名标志、算法、公钥及 hostbound 内嵌主机公钥，且无尾随数据；按公钥 blob 唯一匹配托管密钥并复核当前授权与有效期；成功返回 `signature_blob`；同一绑定同一数据的并发或重复请求返回 409 `REPLAY`，且签名一旦生成不会自动重签。省略 `binding_id` 时需要 `sign` 且 `sign_unbound`，走未绑定签名路径：不复用绑定与 409 重放检查，无法校验会话绑定与 hostbound 内嵌 host key 属于当前会话，但仍校验 `data` 为结构合法的普通/hostbound 登录认证请求（会话标识非空、消息类型、用户名、`ssh-connection`、签名标志 1、算法/公钥匹配托管密钥、无尾随数据），按托管密钥授权与有效期签名；未绑定模式不提供反中继保证。
-- 两种签名模式的签名日志 `signing_mode` 分别为 `bound` 与 `unbound`；拒绝或错误按既有 `AuthorizationDenied`/`SignFailed` 等审计动作记录，不新增审计动作。
+- 两种签名模式的签名日志 `signing_mode` 分别为 `bound` 与 `unbound`；密钥库已锁定或未初始化导致 `POST /api/agent/v1/sign` 返回 423 时，签名日志记录 `error` 与 `vault_locked`/`vault_uninitialized`（保留原签名模式），不新增审计记录；`GET /api/agent/v1/keys` 同类失败也写一条 `error`/对应原因码签名日志，`signing_mode` 为空、不区分绑定模式，同样不新增审计记录。其余拒绝或错误沿用现有 `AuthorizationDenied` 与签名日志行为；审计表与动作不变。
 
-错误码映射：400 `INVALID_REQUEST`、401 `AUTH_FAILED`、403 `DENIED`、409 `REPLAY`、413 `TOO_LARGE`、415 `UNSUPPORTED_MEDIA_TYPE`、423 `VAULT_LOCKED`、503 `UNAVAILABLE`。JSON 解析拒绝未知字段、重复字段、截断、尾随数据和非规范 Base64url。认证与拒绝写入现有审计动作，签名写入现有 `skv_diagnostic_log_v1` 签名日志与 `SignSucceeded`/`SignFailed` 审计；成功审计完成前不返回签名，审计或日志写入失败返回 503 且不交付签名，已生成的签名不会重签。
+错误码映射：400 `INVALID_REQUEST`、401 `AUTH_FAILED`、403 `DENIED`、409 `REPLAY`、413 `TOO_LARGE`、415 `UNSUPPORTED_MEDIA_TYPE`、423 `VAULT_LOCKED`、503 `UNAVAILABLE`。JSON 解析拒绝未知字段、重复字段、截断、尾随数据和非规范 Base64url。认证产生既有 `credential_use` 审计，授权拒绝写入既有 `AuthorizationDenied` 审计，签名成功写入既有 `SignSucceeded` 审计，签名日志写入失败时写入既有 `SignFailed` 审计；`/sign` 与 `/keys` 的密钥库未解锁失败只写签名日志、不新增审计记录。成功审计完成前不返回签名，审计或日志写入失败返回 503 且不交付签名，已生成的签名不会重签。
 
 ### skv-shim 配置与使用
 
-`skv-shim --version` 不读取配置。无参数启动时按平台加载唯一配置文件：
+安装后执行一次连接命令即可配置并启用当前用户的后台 Agent。将示例中的地址和令牌占位符换成服务端签发的值。
+
+```sh
+skv-shim connect --server-url https://skv.example.invalid --auth-key "<token>"
+```
+
+直接传入的令牌可能出现在命令历史和进程参数中。也可用 `--auth-key-env SKV_AUTH_KEY` 从已设置的环境变量读取，或用 `--auth-key-stdin` 从管道读取。三种方式只能选一种。只需服务地址和原始令牌，其他参数可选，包括 `--socket-path`、`--connect-timeout-ms`（默认 5000）、`--request-timeout-ms`（默认 15000）。详见 `skv-shim connect --help`。
+
+`connect` 先向指定服务器列钥，通过后将含明文令牌的配置原子保存到仅当前用户可读写的 `connection.yaml`，不会修改原 `config.yaml` 或 SSH 文件。配置改变时重启当前用户的无参数实例，未运行则启动。相同配置且服务可用时复用原进程。重启可能中断现有连接。命令通过本地 Agent 确认列钥成功后输出端点并退出，后台服务继续运行。空列表也表示列钥成功，签名仍需 Vault 授权。连接失败时查看命令错误；若激活失败会尝试恢复原配置与服务。
+
+无参数启动立即读取配置，只在缺失、不完整或校验失败时每 2 秒重试一次。读到第一份有效配置就停止轮询，之后手工编辑文件需重启才会生效。运行时断网或认证失败不会触发配置轮询。手工配置建议完整写入后再原子替换。要恢复旧配置，先停服，移走 `connection.yaml` 再启动。管理命令缺省采用相同的文件选择规则。显式 `--config` 独立运行，文件错误立即报错，不参加自动重启。
+
+`skv-shim --version` 不读取配置。无参数启动时优先读取下列目录内的 `connection.yaml`，不存在时才读取原有的 `config.yaml`：
 
 - Windows：`%APPDATA%\skv-shim\config.yaml`
 - Linux：`$XDG_CONFIG_HOME/skv-shim/config.yaml`（未设置、为空或非绝对路径时回退 `$HOME/.config/skv-shim/config.yaml`）
 - macOS：`~/Library/Application Support/skv-shim/config.yaml`
 
-`skv-shim --config <路径>` 只读取指定文件。配置为 YAML 映射，仅接受 `server_url`、`auth_key`、可选 `socket_path`、`connect_timeout_ms`（默认 5000）与 `request_timeout_ms`（默认 15000）。`auth_key` 直接填写管理台签发或轮换返回的完整 `token`（不包含 `Bearer `），格式非法、含空白换行、预加前缀或为空时启动失败；错误只输出字段名、固定原因与配置文件路径，不回显配置内容。`server_url` 必须使用 HTTPS；为便于本机联调仅对 `localhost`、`127.0.0.1`、`::1` 允许 HTTP。Unix 配置文件和目录必须归当前用户所有、权限为 0600 或 0400 且目录不被其他用户写入；Windows 配置文件必须归当前用户所有，不限制 DACL 主体，所在目录须为真实目录且非符号链接。
+`skv-shim --config <路径>` 只读取指定文件。配置为 YAML 映射，仅接受 `server_url`、`auth_key`、可选 `socket_path`、`connect_timeout_ms`（默认 5000）与 `request_timeout_ms`（默认 15000）。`auth_key` 直接填写管理台签发或轮换返回的完整 `token`（不包含 `Bearer `），格式非法、含空白换行、预加前缀或为空时校验失败；错误只输出字段名、固定原因与配置文件路径，不回显配置内容。`server_url` 必须使用 HTTPS；为便于本机联调仅对 `localhost`、`127.0.0.1`、`::1` 允许 HTTP。Unix 配置文件和目录必须归当前用户所有、权限为 0600 或 0400 且目录不被其他用户写入；Windows 配置文件必须归当前用户所有，不限制 DACL 主体，所在目录须为真实目录且非符号链接。
 
 启动后 shim 创建仅当前用户可访问的本地端点：Windows 默认 `\.\pipe\skv-agent-<用户SID>`，使用仅当前用户 ACL、首实例标志并拒绝远程客户端；Linux/macOS 默认位于当前用户 0700 私有运行目录中的 `agent.sock`（`XDG_RUNTIME_DIR/skv-shim/agent.sock` 或临时目录 `skv-shim-<uid>/agent.sock`），并校验目录、socket 权限和连接对端 UID。端点已存在或占用时启动失败，不覆盖其他 Agent 管道或已有 socket；正常退出只清理设备号与 inode 匹配的自有 socket。stderr 会打印实际端点及 `SSH_AUTH_SOCK` 或 `IdentityAgent` 设置提示。
+
+Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置目录下的 `logs` 子目录（Windows `%APPDATA%\skv-shim\logs`、Linux `$XDG_CONFIG_HOME/skv-shim/logs` 或 `~/.config/skv-shim/logs`、macOS `~/Library/Application Support/skv-shim/logs`），不采用 `RUST_LOG` 覆盖，仅写文件，不改变现有 stdout/stderr 提示，也不新增配置字段。日志目录在 Unix 要求归当前用户所有且权限为 0700，在 Windows 要求归当前用户所有并位于用户配置目录下；当前文件为 `skv-shim_rCURRENT.log`，按 10 MiB 轮转为 `skv-shim_rNNNNN.log`，最多保留 10 个轮转文件。记录启动等待/监听端点、密钥列表、会话绑定以及签名结果：签名日志包含目标公钥的算法、`SHA256:` 指纹、已缓存时的转义截断 `key_id`/`comment`、flags、绑定或未绑定模式和失败原因（非法 flags、无有效绑定、绑定过期、服务端拒绝的 HTTP 状态码与错误码、传输/响应异常、返回签名校验失败等）。日志不记录 `auth_key`、被签名数据、签名结果、host key、会话 ID 或完整配置；日志目录不可用或初始化失败时仅禁用日志，运行中写入失败也不会阻止 Agent 监听和签名。
 
 本地协议支持 `REQUEST_IDENTITIES`、`SIGN_REQUEST` 和 `EXTENSION session-bind@openssh.com`，按连接隔离绑定；未知、转发、增删密钥和锁定/解锁请求返回 `SSH_AGENT_FAILURE` 且无副作用。帧长度为 1..=262144 字节，越界或截断断开该连接。`SIGN_REQUEST` 要求 Ed25519 和 P-256 的标志为 0，`ssh-rsa` 用户公钥的标志 2 和 4 分别对应 `rsa-sha2-256` 和 `rsa-sha2-512`，须与登录原文和返回签名一致，禁止 SHA-1：本连接已有未过期绑定时向服务端提交带 `binding_id` 的请求；从未尝试 `session-bind` 的连接改为提交不带 `binding_id` 的未绑定签名请求（是否允许完全由服务端凭据 `sign_unbound` 作用域决定）；一旦尝试过 `session-bind`（无论成功或失败）或绑定过期，本连接不再走未绑定签名，后续成功重新绑定后恢复绑定路径。两种模式都在交付前按请求公钥验证返回的 SSH 签名。HTTP 客户端禁用代理和重定向、不自动重试、限制响应体 1 MiB；响应丢失或无法验证时向 ssh 返回失败。shim 运行时不缓存密钥或凭据，不修改配置文件，不调用管理员接口降级。
 
@@ -175,7 +252,7 @@ RSA 的公钥和筛选类型为 `ssh-rsa`。导入仅接受未加密 OpenSSH 单
 - `skv-shim add <host> [--config <path>]`：解析与运行时一致的端点（显式 `socket_path` 或平台默认端点；Windows 命名管道按 `ssh_config` 规则将反斜杠写成 `\\`），在 `~/.ssh/config.d/skv-shim.conf`（Windows 为 `%USERPROFILE%\.ssh\config.d\skv-shim.conf`）中写入或更新该主机的托管块，包含 `Host <host>`、`IdentityAgent <端点>` 与 `IdentityFile none`。重复添加同一主机不产生重复块并更新端点；多个主机块按添加顺序保存。`<host>` 为单个 `Host` 模式（主机名、IP 或 `*`/`?` 通配），拒绝空串、空白、换行/控制字符、`#`、`user@host` 与多余参数。写入托管块后检查主配置 `~/.ssh/config`（Windows 为 `%USERPROFILE%\.ssh\config`）：已有等效顶层 Include（精确路径、`~`、相对 `~/.ssh` 或简单通配）时主配置逐字节不变并输出 `already includes`；缺少等效顶层 Include 时在首行插入 `Include ~/.ssh/config.d/skv-shim.conf`（主配置不存在时创建），原内容、换行与 Unix 权限保持不变，位于 `Host`/`Match` 块内的条件 Include 不视为满足并保留原行。主配置为符号链接、非普通文件、非当前用户所有、Unix 组/其他可写、超限、非法 UTF-8 或写入失败时 `add` 返回非零，托管文件与主配置均保持调用前内容。
 - `skv-shim remove <host> [--config <path>]`：只删除目标主机的托管块，其他块保留；移除最后一个托管块后删除托管文件，并仅移除主配置中顶层专门 `Include ~/.ssh/config.d/skv-shim.conf` 行（允许首尾空白与 `Include` 大小写差异），其他内容、顺序与用户自定义/通配/相对 Include 保留；清理后主配置为空时保留空文件不删除。删除非最后主机、主配置不存在或无专门行时不修改主配置（其他等效 Include 不删除）；主机不存在、目标文件非托管或主配置符号链接/不安全/写入失败时失败且保持主配置与托管文件不变（不删除托管文件）。
 - `skv-shim refresh [--config <path>]`：按当前配置与环境重新解析端点，仅刷新托管文件中所有块的 `IdentityAgent` 值，保留 `Host` 行、`IdentityFile none`、块顺序与其他内容；所有块已是当前端点时幂等成功且不改写文件。端点路径随 `XDG_RUNTIME_DIR`/临时目录等变化后用它同步片段；命令不会写回 `config.yaml`，跨会话需要固定端点时请在该配置中显式设置 `socket_path`；`refresh` 只读检测主配置并打印 `already includes` 或提示，不修改主配置。
-- `skv-shim --help`：输出 clap 生成的根帮助，列出默认启动、`--config <path>`/`--version` 用法及带描述的 `add`、`remove`、`refresh` 子命令；`skv-shim add --help`、`remove --help`、`refresh --help` 分别显示对应子命令描述与 `--config <path>` 参数说明，`add`/`remove` 另含 `host` 参数说明。未知命令、选项或缺少参数时以非零状态失败并在 stderr 给出 clap 错误与用法。
+- `skv-shim --help`：输出 clap 生成的根帮助，列出默认启动、`--config <path>`/`--version` 用法及带描述的 `connect`、`add`、`remove`、`refresh` 子命令；`skv-shim add --help`、`remove --help`、`refresh --help` 分别显示对应子命令描述与 `--config <path>` 参数说明，`add`/`remove` 另含 `host` 参数说明。未知命令、选项或缺少参数时以非零状态失败并在 stderr 给出 clap 错误与用法。
 
 托管文件带 `# managed by skv-shim - do not edit` 标记与每主机块的起止标记，仅由 `skv-shim` 读写；写入采用原子替换，Unix 新建目录权限 0700、文件权限 0600，Windows 拒绝符号链接与非常规文件。目标已存在但不含合法托管标记、标记或内容被改动、或目标为符号链接/目录时，`add`/`remove`/`refresh` 返回失败且保持原内容不变；托管文件不存在时 `remove`/`refresh` 失败且不创建。主配置同样原子替换：已有文件保留原 Unix 权限位，新建主配置文件为 0600（新建 `.ssh` 目录 0700）；主配置安全校验拒绝符号链接（包括 dotfiles 链接）、非普通文件、非当前用户所有、Unix 组/其他可写、超限与非法 UTF-8，失败时两个文件均保持调用前内容且不留下临时文件。OpenSSH 对每个参数取最先出现的值，因此专门 Include 写在主配置首行，放在其后的配置不会覆盖片段，需要按主机例外时应写在 `Include` 之前；`add` 已自动维护该行，`remove` 删除最后一个块时按上述规则清理，不需要额外迁移步骤。
 
@@ -185,31 +262,26 @@ RSA 的公钥和筛选类型为 `ssh-rsa`。导入仅接受未加密 OpenSSH 单
 
 推送任意名称的 Git 标签（包括含 `/` 的名称）会触发 [Build tag artifacts](../../.github/workflows/build.yml)。工作流检出事件提交，分支推送、PR 和删除标签不构建。[GitHub 对 push 事件的限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)包括一次推送超过三个标签时不生成标签事件。建议一次推送一个标签。
 
-在 GitHub Actions 对应运行的 Artifacts 中分别下载并解压。保留期按仓库设置，不创建 Release，不推送镜像仓库。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本，同版本打不同标签不会改变安装版本。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
+在 `wugren/skv-agent` 推送 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，服务端校验和归档成功后，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-agent:0.1.0`。其他标签只生成归档。工作流不推送 `latest`，也不创建 GitHub Release。
+
+发版前同步更新 `dapp_meta/app.json` 的版本和 `dapp_meta/pikg.json` 的镜像标签、包文件名。重跑同一版本可能覆盖镜像标签，请为新版本使用新标签。需要回退时使用保留的旧版本镜像或 SHA 归档和匹配的配置及数据备份。
+
+在 GitHub Actions 对应运行的 Artifacts 中分别下载并解压。保留期按仓库设置。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本，同版本打不同标签不会改变安装版本。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
 
 | Artifact | 解压后文件 | 目标 |
 |---|---|---|
-| `skv-server-linux-amd64` | `skv-server-linux-amd64.tar.gz` | 内嵌管理台和 WASM 的 Docker 镜像 |
+| `skv-server-linux-amd64` | `skv-server-linux-amd64.tar.gz` | 内嵌管理台、WASM 和 BuckyOS 浏览器 SDK 的 Docker 镜像 |
 | `skv-shim-windows-amd64` | `skv-shim_VERSION_amd64_Setup.exe` | Windows x64 |
 | `skv-shim-macos-universal` | `skv-shim-VERSION.pkg` | macOS Intel 和 Apple Silicon |
 | `skv-shim-ubuntu-amd64` | `skv-shim_VERSION_amd64.deb` | Ubuntu amd64，使用 musl |
 
 #### 在 Linux 上运行镜像
 
-`docker load --input skv-server-linux-amd64.tar.gz` 会显示导入的 `skv-server:<完整提交 SHA>`。镜像仅从本项目复制发布版程序，默认以 UID/GID `10001:10001` 运行。用专用的非 root 账号准备仅该账号可访问的 `$HOME/skv-server` 目录，按[服务端启动配置](#服务端启动配置)放入 `config.yaml`。挂载整个可写目录以持久化数据库、账号签名密钥及默认的 `data/` 密钥库。以下命令用当前服务账号的 UID/GID 匹配挂载目录，请将 `COMMIT_SHA` 替换为导入时显示的值。
-
-```sh
-docker run --rm skv-server:COMMIT_SHA --version
-docker run --rm --network host --user "$(id -u):$(id -g)" \
-  --mount "type=bind,src=$HOME/skv-server,dst=/var/lib/skv-server" \
-  skv-server:COMMIT_SHA
-```
-
-服务只监听回环地址。Linux 上使用主机网络可从宿主机访问 `127.0.0.1` 上的服务，普通桥接网络的端口映射无法直接访问容器回环地址。
+见[同一个镜像的两种部署方式](#同一个镜像的两种部署方式)。升级独立实例时请同步修改端口映射和配置参数。BuckyOS 使用同一份镜像封装 PIKG。
 
 #### 安装与登录自启
 
-用管理员权限运行安装包。默认从下一次登录或用户管理器启动时，以登录用户身份运行一次无参数的 `skv-shim`，读取[各平台的默认配置](#skv-shim-配置与使用)。安装包不含凭据，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。缺少配置或配置非法时退出，不自动重试。配置好后可以手动启动。已有端点不会被抢占，Unix 在正常收到 SIGTERM 或 Ctrl+C 后清理自有 socket，强杀或断电留下的端点需先确认已无进程使用再手动处理。
+用管理员权限运行安装包。安装完成时尝试以当前交互用户身份启动无参数的 `skv-shim`。没有合适会话时延至下次登录或用户管理器启动，已禁用的启动项不主动启用。启动后读取[各平台的默认配置](#skv-shim-配置与使用)。安装包不含凭据，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。缺少有效配置时等待，可运行 `skv-shim connect` 完成配置并启动。已有端点不会被抢占，Unix 在正常收到 SIGTERM 或 Ctrl+C 后清理自有 socket，强杀或断电留下的端点需先确认已无进程使用再手动处理。
 
 安装后重新登录，在新终端执行 `skv-shim --version` 检查命令是否可用。已经打开的终端可能仍使用原来的 PATH。安装包不修改个人 shell 配置，若个人启动脚本自行覆盖 PATH，请保留以下目录。
 
@@ -236,7 +308,7 @@ sudo pkgutil --forget com.buckyos.skv-shim
 
 升级时使用同平台的新包，复用同一启动项。卸载保留用户配置并移除系统启动项，不强制结束其他会话的进程。已有实例可由各用户自行退出或重启。重新安装后，先前设置的用户级禁用状态可能仍生效。
 
-本地打包请在对应系统的仓库根执行 `python scripts/package_shim.py`，输出在 `dist/`。Windows 需要 MSVC 和 Inno Setup 6，macOS 需要 Xcode 命令行工具和两个 Rust 目标，Ubuntu 需要 musl-tools、dpkg-deb 和 musl 目标。各平台的 Rust 目标见工作流。服务端在 Ubuntu 24.04 amd64 上先执行 `python scripts/package.py`，再执行 `docker build -t skv-server:local .`。
+工作流在 Windows 使用 MSVC 和 Inno Setup 6，macOS 使用 Xcode 命令行工具和两个 Rust 目标，Ubuntu 使用 musl-tools、dpkg-deb 和 musl 目标。各平台的 Rust 目标见工作流。
 
 ### 发布说明：已验证的原生 OpenSSH 版本与配置
 

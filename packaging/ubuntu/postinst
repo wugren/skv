@@ -1,0 +1,16 @@
+#!/bin/sh
+# Start only in an existing user manager. Never enable a masked unit or linger.
+[ "$1" = configure ] || exit 0
+[ -d /run/systemd/system ] || exit 0
+users=$(loginctl list-users --no-legend --no-pager 2>/dev/null | awk '$1 >= 1000 && $1 < 65534 {print $1}')
+for uid in $users; do
+    [ -S "/run/user/$uid/bus" ] || continue
+    [ "$(loginctl show-user "$uid" -p State --value)" = active ] || continue
+    manager() {
+        systemctl --user --machine="$uid@.host" "$@"
+    }
+    manager daemon-reload || continue
+    manager is-enabled --quiet skv-shim.service || continue
+    manager start --no-block skv-shim.service || :
+done
+exit 0

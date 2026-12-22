@@ -18,7 +18,7 @@ use crate::client_credentials::{
     self, AuthenticatedCredential, ClientCredentialManager, ClientId, Scopes,
 };
 use crate::key_management::{
-    KeyError, KeyId, VaultAccessError, VaultSession,
+    KeyError, KeyId, VaultAccessError, VaultSession, VaultState,
 };
 use crate::logging::{EventKind, LogEntry, Outcome, ReasonCode, SigningMode};
 use crate::storage::{ServiceStorage, report_storage_error};
@@ -216,10 +216,11 @@ async fn write_sign_log(
     }
 }
 
-fn vault_failure(error: VaultAccessError) -> http::AgentFailure {
-    match error {
-        VaultAccessError::Locked(_) => http::AgentFailure::VaultLocked,
-        VaultAccessError::Key(_) => http::AgentFailure::Unavailable,
+fn vault_reason(state: VaultState) -> ReasonCode {
+    match state {
+        VaultState::Locked => ReasonCode::VaultLocked,
+        VaultState::Uninitialized => ReasonCode::VaultUninitialized,
+        VaultState::Unlocked => ReasonCode::ServiceFailure,
     }
 }
 
@@ -243,7 +244,8 @@ async fn keys_handler(
         Ok(grant) => grant,
         Err(failure) => return failure.into_response(),
     };
-    match keys_inner(&request, &service, &grant, ip).await {
+    let started = Instant::now();
+    match keys_inner(&request, &service, &grant, ip, started).await {
         Ok(value) => http::success_response(value),
         Err(failure) => failure.into_response(),
     }
@@ -254,16 +256,33 @@ async fn keys_inner(
     service: &AgentService,
     grant: &AuthenticatedCredential,
     ip: Option<std::net::IpAddr>,
+    started: Instant,
 ) -> Result<Value, http::AgentFailure> {
     http::reject_query::<http::NoQuery>(request)?;
     if !grant.has_scope(Scopes::LIST_KEYS) || !grant.has_scope(Scopes::SIGN) {
         return Err(deny(service, grant, AuditObject::Credential(grant.ak_id()), ip).await);
     }
     let session = service.vault.clone();
-    let all = tokio::task::spawn_blocking(move || session.with_store(|store| store.list_keys()))
+    let all = match tokio::task::spawn_blocking(move || session.with_store(|store| store.list_keys()))
         .await
-        .map_err(|_| http::AgentFailure::Unavailable)?
-        .map_err(vault_failure)?;
+    {
+        Ok(Ok(keys)) => keys,
+        Ok(Err(VaultAccessError::Locked(state))) => {
+            let _ = write_sign_log(
+                service,
+                started,
+                grant.client_id(),
+                None,
+                Outcome::Error,
+                Some(vault_reason(state)),
+                ip,
+                None,
+            )
+            .await;
+            return Err(http::AgentFailure::VaultLocked);
+        }
+        Ok(Err(VaultAccessError::Key(_))) | Err(_) => return Err(http::AgentFailure::Unavailable),
+    };
     let manager = service.credentials().await?;
     let (now_secs, _) = now()?;
     let keys: Vec<Value> = all
@@ -521,14 +540,14 @@ async fn sign_inner(
     .await
     {
         Ok(Ok(keys)) => keys,
-        Ok(Err(VaultAccessError::Locked(_))) => {
+        Ok(Err(VaultAccessError::Locked(state))) => {
             let _ = write_sign_log(
                 service,
                 started,
                 grant.client_id(),
                 None,
                 Outcome::Error,
-                Some(ReasonCode::KeyUnavailable),
+                Some(vault_reason(state)),
                 ip,
                 Some(signing_mode),
             )
@@ -672,14 +691,14 @@ async fn sign_inner(
                 service.bindings.release_unexecuted(lease);
             }
             let failure = match error {
-                VaultAccessError::Locked(_) => {
+                VaultAccessError::Locked(state) => {
                     let _ = write_sign_log(
                         service,
                         started,
                         grant.client_id(),
                         Some(key_id),
                         Outcome::Error,
-                        Some(ReasonCode::KeyUnavailable),
+                        Some(vault_reason(state)),
                         ip,
                         Some(signing_mode),
                     )

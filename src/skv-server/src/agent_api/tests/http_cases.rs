@@ -1296,7 +1296,7 @@ async fn integration_t014_unbound_sign_authorization_and_validation() {
         signing_mode: Some(SigningMode::Bound),
     };
     assert!(log.add_log(bad_runtime).await.is_err());
-    let missing_mode = LogEntry {
+    let invalid_success_reason = LogEntry {
         occurred_at_ms: 1,
         event_kind: EventKind::SignRequest,
         outcome: LogOutcome::Success,
@@ -1304,10 +1304,10 @@ async fn integration_t014_unbound_sign_authorization_and_validation() {
         source_ip: None,
         key_id: None,
         duration_ms: None,
-        reason_code: None,
+        reason_code: Some(LogReasonCode::AccessDenied),
         signing_mode: None,
     };
-    assert!(log.add_log(missing_mode).await.is_err());
+    assert!(log.add_log(invalid_success_reason).await.is_err());
 
     let audit = service.storage.audit.get().unwrap();
     let succeeded = audit
@@ -1367,7 +1367,7 @@ async fn integration_t014_unbound_sign_authorization_and_validation() {
     assert_eq!(locked_rows[0].1.outcome, LogOutcome::Error);
     assert_eq!(
         locked_rows[0].1.reason_code,
-        Some(LogReasonCode::KeyUnavailable)
+        Some(LogReasonCode::VaultUninitialized)
     );
     assert_eq!(
         locked_rows[0].1.signing_mode,
@@ -1779,5 +1779,384 @@ async fn dv_t007_managed_rsa_authorization_and_audit() {
         for secret in [&token[..], &binding, &b64(&data), "PRIVATE KEY", "synthetic agent vault"] {
             assert!(!row.contains(secret));
         }
+    }
+}
+
+
+fn synthetic_vault_reason_key(seed: u8, id: u8) -> KeyInfo {
+    let signing = Ed25519SigningKey::from_bytes(&[seed; 32]);
+    let mut public_key = Vec::new();
+    ssh_string(&mut public_key, b"ssh-ed25519");
+    ssh_string(&mut public_key, signing.verifying_key().as_bytes());
+    KeyInfo {
+        id: KeyId([id; 16]),
+        algorithm: KeyAlgorithm::Ed25519,
+        public_key,
+        fingerprint: String::new(),
+        alias: "vault-reason".into(),
+        comment: None,
+        purpose: None,
+        created: 0,
+        expires: None,
+    }
+}
+
+#[tokio::test]
+async fn integration_t017_sign_vault_unlock_reasons() {
+    for locked in [false, true] {
+        let service = TestService::start(false).await;
+        if locked {
+            service.make_vault_locked().await;
+        }
+        let reason = if locked {
+            LogReasonCode::VaultLocked
+        } else {
+            LogReasonCode::VaultUninitialized
+        };
+        let key = synthetic_vault_reason_key(
+            if locked { 61 } else { 60 },
+            if locked { 2 } else { 1 },
+        );
+        let token = service
+            .issue(
+                Scopes::SIGN.union(Scopes::SIGN_UNBOUND).union(Scopes::LIST_KEYS),
+                &[key.id],
+                None,
+                &[],
+            )
+            .await;
+        let host = HostKey::new_ed25519(if locked { 71 } else { 70 });
+        let bound_session = if locked {
+            b"locked-bound-sign".as_slice()
+        } else {
+            b"uninit-bound-sign".as_slice()
+        };
+        let binding = create_binding(&service, &token, &host, bound_session).await;
+        let bound_data = login_data(bound_session, "alice", &key, None);
+        let (status, _, value) = service
+            .post_json(
+                SIGN_ROUTE,
+                &token,
+                &sign_body(&binding, &key, &bound_data, 0),
+            )
+            .await;
+        assert_eq!(status.as_u16(), 423, "locked={locked}: {value}");
+        assert_eq!(value["error"]["code"], "VAULT_LOCKED");
+        assert!(value.get("result").is_none());
+
+        let unbound_data = login_data(
+            if locked {
+                b"locked-unbound-sign".as_slice()
+            } else {
+                b"uninit-unbound-sign".as_slice()
+            },
+            "alice",
+            &key,
+            None,
+        );
+        let (status, _, value) = service
+            .post_json(SIGN_ROUTE, &token, &unbound_sign_body(&key, &unbound_data, 0))
+            .await;
+        assert_eq!(status.as_u16(), 423, "locked={locked}: {value}");
+        assert_eq!(value["error"]["code"], "VAULT_LOCKED");
+        assert!(value.get("result").is_none());
+
+        let log = service.storage.logs.get().unwrap();
+        let (_, now_ms) = now().unwrap();
+        let (rows, _) = log
+            .query_sign_logs(SignQuery {
+                filter: LogFilter {
+                    from_ms: 0,
+                    to_ms: now_ms + 60_000,
+                    outcome: Some(LogOutcome::Error),
+                    client_id: None,
+                    key_id: None,
+                },
+                source_ip: Some(Ipv4Addr::LOCALHOST.into()),
+                reason_code: Some(reason),
+                limit: 20,
+                before: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2, "locked={locked}");
+        let mut saw_bound = false;
+        let mut saw_unbound = false;
+        for (_, entry) in &rows {
+            assert_eq!(entry.event_kind, EventKind::SignRequest);
+            assert_eq!(entry.outcome, LogOutcome::Error);
+            assert_eq!(entry.reason_code, Some(reason));
+            assert!(entry.client_id.is_some());
+            assert!(entry.source_ip.is_some());
+            assert!(entry.duration_ms.is_some());
+            assert!(entry.key_id.is_none());
+            match entry.signing_mode {
+                Some(SigningMode::Bound) => saw_bound = true,
+                Some(SigningMode::Unbound) => saw_unbound = true,
+                other => panic!("unexpected signing mode: {other:?}"),
+            }
+        }
+        assert!(saw_bound && saw_unbound, "locked={locked}");
+
+        let audit = service.storage.audit.get().unwrap();
+        for action in [AuditAction::SignFailed, AuditAction::AuthorizationDenied] {
+            let page = audit
+                .query(AuditQuery {
+                    actor: None,
+                    action: Some(action),
+                    before_seq: None,
+                    limit: 50,
+                })
+                .await
+                .unwrap();
+            assert!(page.entries.is_empty(), "locked={locked} action={action:?}");
+        }
+        let credential_use = audit
+            .query(AuditQuery {
+                actor: None,
+                action: Some(AuditAction::CredentialUse),
+                before_seq: None,
+                limit: 50,
+            })
+            .await
+            .unwrap();
+        assert!(credential_use.entries.len() >= 3, "locked={locked}");
+    }
+}
+
+#[tokio::test]
+async fn integration_t018_keys_vault_unlock_reasons() {
+    for locked in [false, true] {
+        let service = TestService::start(false).await;
+        if locked {
+            service.make_vault_locked().await;
+        }
+        let reason = if locked {
+            LogReasonCode::VaultLocked
+        } else {
+            LogReasonCode::VaultUninitialized
+        };
+        let token = service
+            .issue(
+                Scopes::SIGN.union(Scopes::LIST_KEYS),
+                &[KeyId([if locked { 4 } else { 3 }; 16])],
+                None,
+                &[],
+            )
+            .await;
+        let (status, headers, value) = service.get_keys(&token).await;
+        assert_eq!(status.as_u16(), 423, "locked={locked}: {value}");
+        assert_eq!(value["error"]["code"], "VAULT_LOCKED");
+        assert_eq!(headers.get("cache-control").unwrap(), "no-store");
+
+        let log = service.storage.logs.get().unwrap();
+        let (_, now_ms) = now().unwrap();
+        let (rows, _) = log
+            .query_sign_logs(SignQuery {
+                filter: LogFilter {
+                    from_ms: 0,
+                    to_ms: now_ms + 60_000,
+                    outcome: Some(LogOutcome::Error),
+                    client_id: None,
+                    key_id: None,
+                },
+                source_ip: Some(Ipv4Addr::LOCALHOST.into()),
+                reason_code: Some(reason),
+                limit: 20,
+                before: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1, "locked={locked}");
+        let (_, entry) = &rows[0];
+        assert_eq!(entry.event_kind, EventKind::SignRequest);
+        assert_eq!(entry.outcome, LogOutcome::Error);
+        assert_eq!(entry.reason_code, Some(reason));
+        assert_eq!(entry.signing_mode, None);
+        assert!(entry.client_id.is_some());
+        assert!(entry.key_id.is_none());
+        assert!(entry.source_ip.is_some());
+        assert!(entry.duration_ms.is_some());
+
+        let audit = service.storage.audit.get().unwrap();
+        for action in [AuditAction::SignFailed, AuditAction::AuthorizationDenied] {
+            let page = audit
+                .query(AuditQuery {
+                    actor: None,
+                    action: Some(action),
+                    before_seq: None,
+                    limit: 50,
+                })
+                .await
+                .unwrap();
+            assert!(page.entries.is_empty(), "locked={locked} action={action:?}");
+        }
+        let credential_use = audit
+            .query(AuditQuery {
+                actor: None,
+                action: Some(AuditAction::CredentialUse),
+                before_seq: None,
+                limit: 50,
+            })
+            .await
+            .unwrap();
+        assert_eq!(credential_use.entries.len(), 1, "locked={locked}");
+    }
+}
+
+#[tokio::test]
+async fn integration_t019_sign_and_keys_logging_regression() {
+    let service = TestService::start(true).await;
+    let key = service
+        .add_key(KeyAlgorithm::Ed25519, Some("regression"), None)
+        .await;
+    let token = service
+        .issue(
+            Scopes::SIGN.union(Scopes::LIST_KEYS),
+            &[key.id],
+            None,
+            &[],
+        )
+        .await;
+    let (status, _, value) = service.get_keys(&token).await;
+    assert_eq!(status, StatusCode::OK, "keys failed: {value}");
+    assert_eq!(value["result"]["keys"].as_array().unwrap().len(), 1);
+
+    let host = HostKey::new_ed25519(81);
+    let session = b"regression-sign-session";
+    let binding = create_binding(&service, &token, &host, session).await;
+    let data = login_data(session, "alice", &key, None);
+    let body = sign_body(&binding, &key, &data, 0);
+    let (status, _, value) = service.post_json(SIGN_ROUTE, &token, &body).await;
+    assert_eq!(status, StatusCode::OK, "sign failed: {value}");
+    assert!(verify_ed25519(
+        &key,
+        &data,
+        &decode_blob_value(&value["result"]["signature_blob"])
+    ));
+    let (status, _, value) = service.post_json(SIGN_ROUTE, &token, &body).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(value["error"]["code"], "REPLAY");
+
+    let limited = service
+        .issue(Scopes::SIGN, &[key.id], None, &[])
+        .await;
+    let (status, _, value) = service.get_keys(&limited).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(value["error"]["code"], "DENIED");
+
+    let log = service.storage.logs.get().unwrap();
+    let (_, now_ms) = now().unwrap();
+    let (rows, _) = log
+        .query_sign_logs(SignQuery {
+            filter: LogFilter {
+                from_ms: 0,
+                to_ms: now_ms + 60_000,
+                outcome: None,
+                client_id: None,
+                key_id: None,
+            },
+            source_ip: Some(Ipv4Addr::LOCALHOST.into()),
+            reason_code: None,
+            limit: 50,
+            before: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert!(rows.iter().all(|(_, entry)| entry.signing_mode == Some(SigningMode::Bound)));
+    assert!(rows.iter().any(|(_, entry)| {
+        entry.outcome == LogOutcome::Success && entry.reason_code.is_none()
+    }));
+    assert!(rows.iter().any(|(_, entry)| {
+        entry.outcome == LogOutcome::Denied
+            && entry.reason_code == Some(LogReasonCode::AccessDenied)
+    }));
+    assert!(rows.iter().all(|(_, entry)| {
+        !matches!(
+            entry.reason_code,
+            Some(LogReasonCode::VaultLocked | LogReasonCode::VaultUninitialized)
+        )
+    }));
+
+    let audit = service.storage.audit.get().unwrap();
+    let succeeded = audit
+        .query(AuditQuery {
+            actor: None,
+            action: Some(AuditAction::SignSucceeded),
+            before_seq: None,
+            limit: 50,
+        })
+        .await
+        .unwrap();
+    assert_eq!(succeeded.entries.len(), 1);
+    let denied = audit
+        .query(AuditQuery {
+            actor: None,
+            action: Some(AuditAction::AuthorizationDenied),
+            before_seq: None,
+            limit: 50,
+        })
+        .await
+        .unwrap();
+    assert!(denied.entries.len() >= 2);
+
+    let broken = TestService::start_poisoned_vault().await;
+    let broken_key = synthetic_vault_reason_key(82, 5);
+    let broken_token = broken
+        .issue(
+            Scopes::SIGN.union(Scopes::SIGN_UNBOUND),
+            &[broken_key.id],
+            None,
+            &[],
+        )
+        .await;
+    let broken_data = login_data(b"poisoned-vault-session", "alice", &broken_key, None);
+    let (status, _, value) = broken
+        .post_json(
+            SIGN_ROUTE,
+            &broken_token,
+            &unbound_sign_body(&broken_key, &broken_data, 0),
+        )
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(value["error"]["code"], "UNAVAILABLE");
+    assert!(value.get("result").is_none());
+    let broken_log = broken.storage.logs.get().unwrap();
+    let (broken_rows, _) = broken_log
+        .query_sign_logs(SignQuery {
+            filter: LogFilter {
+                from_ms: 0,
+                to_ms: now_ms + 60_000,
+                outcome: Some(LogOutcome::Error),
+                client_id: None,
+                key_id: None,
+            },
+            source_ip: Some(Ipv4Addr::LOCALHOST.into()),
+            reason_code: Some(LogReasonCode::ServiceFailure),
+            limit: 20,
+            before: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(broken_rows.len(), 1);
+    assert_eq!(broken_rows[0].1.outcome, LogOutcome::Error);
+    assert_eq!(
+        broken_rows[0].1.reason_code,
+        Some(LogReasonCode::ServiceFailure)
+    );
+    assert_eq!(broken_rows[0].1.signing_mode, Some(SigningMode::Unbound));
+    let broken_audit = broken.storage.audit.get().unwrap();
+    for action in [AuditAction::SignFailed, AuditAction::AuthorizationDenied] {
+        let page = broken_audit
+            .query(AuditQuery {
+                actor: None,
+                action: Some(action),
+                before_seq: None,
+                limit: 50,
+            })
+            .await
+            .unwrap();
+        assert!(page.entries.is_empty(), "action={action:?}");
     }
 }

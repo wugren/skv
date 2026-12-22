@@ -9,10 +9,10 @@ use serde_json::{Map, Value};
 use url::Url;
 use zeroize::Zeroizing;
 
-const MAX_CONFIG_BYTES: usize = 64 * 1024;
-const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
-const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 15_000;
-const MAX_TIMEOUT_MS: u64 = 3_600_000;
+pub(crate) const MAX_CONFIG_BYTES: usize = 64 * 1024;
+pub(crate) const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 15_000;
+pub(crate) const MAX_TIMEOUT_MS: u64 = 3_600_000;
 
 #[derive(Debug)]
 pub(crate) struct ConfigError(pub(crate) String);
@@ -49,13 +49,6 @@ impl fmt::Debug for ShimConfig {
     }
 }
 
-pub(crate) fn resolve_path(explicit: Option<&Path>) -> Result<PathBuf, ConfigError> {
-    match explicit {
-        Some(path) => Ok(path.to_path_buf()),
-        None => default_config_path(),
-    }
-}
-
 pub(crate) fn load_from(path: &Path) -> Result<ShimConfig, ConfigError> {
     let metadata = fs::symlink_metadata(path)
         .map_err(|_| ConfigError::new("configuration file could not be read"))?;
@@ -66,16 +59,19 @@ pub(crate) fn load_from(path: &Path) -> Result<ShimConfig, ConfigError> {
     }
     check_file_permissions(path, &metadata)?;
     check_parent_permissions(path)?;
-    let mut file = File::open(path).map_err(|_| ConfigError::new("configuration file could not be read"))?;
+    let file = File::open(path).map_err(|_| ConfigError::new("configuration file could not be read"))?;
+    parse(&read_bytes(file)?)
+}
+
+pub(crate) fn read_bytes(file: File) -> Result<Zeroizing<Vec<u8>>, ConfigError> {
     let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_CONFIG_BYTES + 1));
-    file.by_ref()
-        .take((MAX_CONFIG_BYTES + 1) as u64)
+    file.take((MAX_CONFIG_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| ConfigError::new("configuration file could not be read"))?;
     if bytes.len() > MAX_CONFIG_BYTES {
         return Err(ConfigError::new("configuration file exceeds 64 KiB"));
     }
-    parse(&bytes)
+    Ok(bytes)
 }
 
 pub(crate) fn parse(bytes: &[u8]) -> Result<ShimConfig, ConfigError> {
@@ -90,9 +86,7 @@ pub(crate) fn parse(bytes: &[u8]) -> Result<ShimConfig, ConfigError> {
             key.as_str(),
             "server_url" | "auth_key" | "socket_path" | "connect_timeout_ms" | "request_timeout_ms"
         ) {
-            return Err(ConfigError::new(format!(
-                "unknown configuration field: {key}"
-            )));
+            return Err(ConfigError::new("unknown configuration field"));
         }
     }
     let server_url = parse_server_url(required_string(map, "server_url")?)?;
@@ -151,7 +145,7 @@ fn optional_timeout(
     }
 }
 
-fn parse_server_url(text: &str) -> Result<Url, ConfigError> {
+pub(crate) fn parse_server_url(text: &str) -> Result<Url, ConfigError> {
     if text.is_empty() {
         return Err(ConfigError::new("server_url must not be empty"));
     }
@@ -184,7 +178,7 @@ fn parse_server_url(text: &str) -> Result<Url, ConfigError> {
     }
 }
 
-fn validate_auth_key(text: &str) -> Result<(), ConfigError> {
+pub(crate) fn validate_auth_key(text: &str) -> Result<(), ConfigError> {
     if text.is_empty() {
         return Err(ConfigError::new("auth_key must not be empty"));
     }
@@ -285,7 +279,7 @@ fn macos_config_path(home: Option<&OsStr>) -> Result<PathBuf, ConfigError> {
 }
 
 #[cfg(unix)]
-fn check_file_permissions(
+pub(crate) fn check_file_permissions(
     _path: &Path,
     metadata: &fs::Metadata,
 ) -> Result<(), ConfigError> {
@@ -306,7 +300,7 @@ fn check_file_permissions(
 }
 
 #[cfg(unix)]
-fn check_parent_permissions(path: &Path) -> Result<(), ConfigError> {
+pub(crate) fn check_parent_permissions(path: &Path) -> Result<(), ConfigError> {
     use std::os::unix::fs::MetadataExt;
     let parent = path
         .parent()

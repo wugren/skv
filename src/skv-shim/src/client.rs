@@ -21,7 +21,7 @@ const SIGN_PATH: &str = "/api/agent/v1/sign";
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum ClientError {
     Transport,
-    Http(u16),
+    Http { status: u16, code: Option<String> },
     InvalidResponse,
     ResponseTooLarge,
 }
@@ -30,9 +30,25 @@ impl fmt::Display for ClientError {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Transport => out.write_str("agent server request failed"),
-            Self::Http(status) => write!(out, "agent server returned HTTP {status}"),
+            Self::Http { status, .. } => write!(out, "agent server returned HTTP {status}"),
             Self::InvalidResponse => out.write_str("agent server returned an invalid response"),
             Self::ResponseTooLarge => out.write_str("agent server response exceeded 1 MiB"),
+        }
+    }
+}
+
+impl ClientError {
+    pub(crate) fn log_fields(&self) -> String {
+        match self {
+            Self::Transport => "reason=transport_error".to_owned(),
+            Self::Http { status, code: Some(code) } => {
+                format!("reason=server_rejected http_status={status} error_code={code}")
+            }
+            Self::Http { status, code: None } => {
+                format!("reason=server_rejected http_status={status}")
+            }
+            Self::InvalidResponse => "reason=invalid_response".to_owned(),
+            Self::ResponseTooLarge => "reason=response_too_large".to_owned(),
         }
     }
 }
@@ -88,8 +104,10 @@ impl AgentClient {
 
     async fn send(&self, builder: reqwest::RequestBuilder) -> Result<Value, ClientError> {
         let response = builder.send().await.map_err(|_| ClientError::Transport)?;
-        if response.status().as_u16() != 200 {
-            return Err(ClientError::Http(response.status().as_u16()));
+        let status = response.status().as_u16();
+        if status != 200 {
+            let code = error_code(response).await;
+            return Err(ClientError::Http { status, code });
         }
         if response
             .content_length()
@@ -139,9 +157,11 @@ impl AgentClient {
                 .get("algorithm")
                 .and_then(Value::as_str)
                 .ok_or(ClientError::InvalidResponse)?;
-            if item.get("key_id").and_then(Value::as_str).is_none() {
-                return Err(ClientError::InvalidResponse);
-            }
+            let key_id = item
+                .get("key_id")
+                .and_then(Value::as_str)
+                .ok_or(ClientError::InvalidResponse)?
+                .to_owned();
             let blob_text = item
                 .get("public_key_blob")
                 .and_then(Value::as_str)
@@ -155,7 +175,7 @@ impl AgentClient {
                 Some(Value::String(text)) => text.clone(),
                 _ => return Err(ClientError::InvalidResponse),
             };
-            parsed.push(AgentKey { key_blob, comment });
+            parsed.push(AgentKey { key_blob, key_id, comment });
         }
         Ok(parsed)
     }
@@ -228,6 +248,41 @@ impl AgentClient {
             .ok_or(ClientError::InvalidResponse)?;
         decode_b64(text, MAX_SIGNATURE_BLOB)
     }
+}
+
+const MAX_ERROR_BODY: usize = 4096;
+
+async fn error_code(response: reqwest::Response) -> Option<String> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_ERROR_BODY as u64)
+    {
+        return None;
+    }
+    let mut stream = response.bytes_stream();
+    let mut body = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.ok()?;
+        if body.len().saturating_add(chunk.len()) > MAX_ERROR_BODY {
+            return None;
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let value: Value = serde_json::from_slice(&body).ok()?;
+    let code = value
+        .get("error")
+        .and_then(Value::as_object)?
+        .get("code")?
+        .as_str()?;
+    if code.is_empty()
+        || code.len() > 64
+        || !code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return None;
+    }
+    Some(code.to_owned())
 }
 
 pub(crate) fn encode_b64(bytes: &[u8]) -> String {

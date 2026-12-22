@@ -1,0 +1,9 @@
+{
+  "name": "skv-server-build",
+  "version": "0.1.0",
+  "private": true,
+  "dependencies": {
+    "buckyos": "0.7.233",
+    "esbuild": "0.28.2"
+  }
+}

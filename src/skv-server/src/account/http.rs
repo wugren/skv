@@ -11,16 +11,25 @@ use sfo_http::{
 use super::{AdminAuthError, AdminIdentity, manager::SessionPolicy, proof::ProofKey};
 
 pub struct AdminAuthenticator {
-    authenticator: RequestAuthenticator<AdminIdentity>,
+    authenticator: Backend,
     proof: ProofKey,
+}
+
+enum Backend {
+    Local(RequestAuthenticator<AdminIdentity>),
+    App(Arc<super::sso::Sessions>),
 }
 
 impl AdminAuthenticator {
     pub(super) fn new(sessions: Arc<SessionPolicy>, proof: ProofKey) -> Self {
         Self {
-            authenticator: RequestAuthenticator::new(sessions, None),
+            authenticator: Backend::Local(RequestAuthenticator::new(sessions, None)),
             proof,
         }
+    }
+
+    pub(super) fn app(sessions: Arc<super::sso::Sessions>, proof: ProofKey) -> Self {
+        Self { authenticator: Backend::App(sessions), proof }
     }
 
     /// Public P-256 proof key for this process, encoded as 65-byte uncompressed point.
@@ -35,7 +44,11 @@ impl AdminAuthenticator {
 
     /// Authenticates a protected request from its headers.
     pub async fn authenticate(&self, headers: &HeaderMap) -> Result<AdminIdentity, AdminAuthError> {
-        self.authenticator
+        let local = match &self.authenticator {
+            Backend::Local(local) => local,
+            Backend::App(app) => return app.authenticate(headers),
+        };
+        local
             .authenticate(&AuthHeaders::new(headers))
             .await
             .map_err(|error| match error.code() {

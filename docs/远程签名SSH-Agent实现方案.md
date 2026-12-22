@@ -2067,6 +2067,8 @@ sshd ──session-bind(host_key, session_id, sig_by_hostkey(session_id‖client
 `session_id` 是 KEX 产物，攻击者无法伪造，也无法让 sshd 为其签名 —— 这是反中继的硬保证。
 
 > 实现补充：支持 `session-bind@openssh.com` 的 OpenSSH 客户端走上述绑定流程（`signing_mode = bound`）。为兼容不发送该扩展的客户端（如 MobaXterm、PuTTY 等），`skv-server` 的 `/api/agent/v1/sign` 允许省略 `binding_id`，但该未绑定路径（`signing_mode = unbound`）要求凭据显式具备 `sign` + `sign_unbound` 作用域（默认不授予），且不提供上述会话绑定、反中继与基于绑定的重放保护；这两项保证仅适用于已绑定路径。
+>
+> 实现补充：`skv_diagnostic_log_v1` 原因码为 `access_denied`、`service_failure`、`vault_locked`、`vault_uninitialized`（旧 `key_unavailable` 已移除）。密钥库已锁定或未初始化导致 `/api/agent/v1/sign` 失败时记录 `error` 与对应原因码并保留签名模式；`/api/agent/v1/keys` 同类失败记录 `error` 与对应原因码且 `signing_mode` 为空（不区分绑定模式）；两者均不新增审计记录。旧诊断表不迁移、不兼容，需要时由使用方重建诊断数据库。管理台签名日志列表“结果”列在 `denied`/`error` 时同时显示对应原因文案（不新增独立原因列），原因筛选与详情使用新原因码。现有审计写入逻辑保持不变：认证产生 `credential_use`，授权拒绝写入 `AuthorizationDenied`，签名成功写入 `SignSucceeded`，签名日志写入失败时写入 `SignFailed`；上述未解锁签名失败路径只写签名日志，不新增审计记录。
 
 ### 8.4 反重放清单
 

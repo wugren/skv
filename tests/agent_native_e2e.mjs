@@ -9,6 +9,11 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { SecureChannel } from '../src/skv-server/console/wasm/secure-channel.js';
 
+export {
+  agentExchange, agentSignRequest, httpJson, loginData, readSshString,
+  setPrivateFileAcl, spawnTracked, sshString, stopProcess, verifyEd25519Blob, waitForOutput,
+};
+
 const root = process.cwd();
 const exeSuffix = process.platform === 'win32' ? '.exe' : '';
 const targetDir = process.env.SKV_E2E_TARGET_DIR || process.env.CARGO_TARGET_DIR || '.harness/target036';

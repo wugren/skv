@@ -1,12 +1,20 @@
+import { applyPreferences, desktopLanguage, locale, onLocale, t } from './i18n.js';
 // Access and refresh tokens live only in the current document.
 let session;
 let view = 0;
 const active = new Set();
+const backgroundRequests = new Set();
 const encoder = new TextEncoder();
+// Pinned by the trusted script response. Login responses cannot update this key.
+const skvTrust = null;
+let appId;
+let pinnedKey;
+let signingIn = false;
+let generation = 0;
 
 function requireSubtle() {
   if (!globalThis.crypto?.subtle) {
-    throw new Error('当前页面不是安全上下文，缺少 WebCrypto（crypto.subtle），已拒绝提交凭据。请通过 HTTPS 或 http://127.0.0.1 访问。');
+    throw new Error(t("当前页面不是安全上下文，缺少 WebCrypto（crypto.subtle），已拒绝提交凭据。请通过 HTTPS 或 http://127.0.0.1 访问。"));
   }
   return globalThis.crypto.subtle;
 }
@@ -24,13 +32,13 @@ function b64url(bytes) {
 }
 
 function unb64url(value) {
-  if (typeof value !== 'string' || !value || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error('编码无效');
+  if (typeof value !== 'string' || !value || !/^[A-Za-z0-9_-]+$/.test(value)) throw new Error(t("编码无效"));
   const text = value.replace(/-/g, '+').replace(/_/g, '/');
   const padded = text + '='.repeat((4 - text.length % 4) % 4);
   const binary = atob(padded);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
-  if (b64url(bytes) !== value) throw new Error('编码无效');
+  if (b64url(bytes) !== value) throw new Error(t("编码无效"));
   return bytes;
 }
 
@@ -72,7 +80,7 @@ function bytesEqual(left, right) {
 }
 
 function identityFailure() {
-  return Object.assign(new Error('无法验证服务端身份，请重新登录。'), {relogin: true});
+  return Object.assign(new Error(t("无法验证服务端身份，请重新登录。")), {relogin: true});
 }
 
 async function verifyP256(key, signature, message) {
@@ -101,7 +109,7 @@ export function leaveView() {
   notice.hidePopover?.();
   notice.hidden = true;
   notice.textContent = '';
-  if (pendingKey) toast('操作可能已提交，请核对密钥列表和审计，切勿重复提交。');
+  if (pendingKey) toast(t("操作可能已提交，请核对密钥列表和审计，切勿重复提交。"));
 }
 
 function closeChannel(auth) {
@@ -111,6 +119,11 @@ function closeChannel(auth) {
 }
 
 export function logout() {
+  generation++;
+  signingIn = false;
+  for (const controller of backgroundRequests) controller.abort();
+  clearTimeout(session?.renewTimer);
+  clearTimeout(session?.expiryTimer);
   closeChannel(session);
   session = null;
   leaveView();
@@ -118,7 +131,8 @@ export function logout() {
 
 async function request(url, method, token, body, background = false, extraHeaders = {}) {
   const controller = new AbortController();
-  if (!background) active.add(controller);
+  const pending = background ? backgroundRequests : active;
+  pending.add(controller);
   const timeout = setTimeout(() => controller.abort(), 45000);
   try {
     const headers = {...extraHeaders};
@@ -126,17 +140,183 @@ async function request(url, method, token, body, background = false, extraHeader
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     const response = await fetch(url, {
       method, headers, body: JSON.stringify(body), signal: controller.signal,
-      cache: 'no-store', mode: 'same-origin', credentials: 'omit', redirect: 'error',
+      cache: 'no-store', mode: 'same-origin', redirect: 'error',
+      credentials: url === '/sso_refresh' ? 'include' : 'omit',
     });
     const data = await response.json().catch(() => null);
     if (!data && response.ok && response.status !== 204) throw new Error();
     return { status: response.status, data };
   } catch {
     const write = method !== 'GET' && url.startsWith('/api/');
-    throw new Error(write ? '未收到有效响应，操作结果未知。请刷新核对后再决定是否重试。' : '请求未完成，请检查连接或稍后重试。');
+    throw new Error(write ? t("未收到有效响应，操作结果未知。请刷新核对后再决定是否重试。") : t("请求未完成，请检查连接或稍后重试。"));
   } finally {
     clearTimeout(timeout);
-    active.delete(controller);
+    pending.delete(controller);
+  }
+}
+
+export async function authConfig() {
+  const {status, data} = await request('/account/auth_config', 'GET');
+  if (status === 200 && data?.mode === 'local' && !skvTrust) return {mode: 'local'};
+  if (status !== 200 || data?.mode !== 'buckyos' || typeof data.app_id !== 'string' || !data.app_id) {
+    throw new Error(t("无法确认管理台登录方式，请稍后重试。"));
+  }
+  const zone = skvTrust?.zone_host;
+  if (!zone || location.protocol !== 'https:' || !location.hostname.endsWith('.' + zone)) {
+    throw new Error(t("请通过 BuckyOS 提供的 HTTPS 应用地址打开管理台。"));
+  }
+  requireSubtle();
+  try {
+    const key = unb64url(skvTrust.proof_public_key);
+    if (key.length !== 65 || key[0] !== 4 || unb64url(skvTrust.instance_hash).length !== 32) throw identityFailure();
+    pinnedKey = await requireSubtle().importKey('raw', key, {name: 'ECDSA', namedCurve: 'P-256'}, false, ['verify']);
+  } catch {
+    throw identityFailure();
+  }
+  appId = data.app_id;
+  window.addEventListener('storage', identityChanged);
+  document.addEventListener('visibilitychange', checkExpiry);
+  // The SDK defaults to including the entire URL (including filters) in the redirect.
+  const loginURL = new URL('https://sys.' + zone + '/login');
+  loginURL.searchParams.set('redirect_url', location.origin + '/');
+  return {mode: 'buckyos', loginURL: loginURL.href};
+}
+
+let unavailable, switched, denied, expired, stateNames;
+export let newPassphraseRule;
+onLocale(() => {
+  unavailable = t("BuckyOS 认证服务暂不可用，请稍后重试。");
+  switched = t("BuckyOS 账号已切换，请重新登录。");
+  denied = t("当前账号无管理权限，请使用此应用的安装者账号登录。");
+  expired = t("会话已失效，请重新登录。");
+  newPassphraseRule = t("口令至少 10 个字符，须包含大写字母 A–Z、小写字母 a–z、数字 0–9 和 ASCII 标点（如 ! 或 @）。空格不算标点。");
+  stateNames = {locked: t("已锁定"), uninitialized: t("未初始化"), unlocked: t("已解锁")};
+});
+
+function ssoError(status, missing = false) {
+  if (status === 401) return new Error(missing ? t("请先登录 BuckyOS，再使用当前账号登录管理台。") : expired);
+  if (status === 403) return new Error(denied);
+  if (status === 429) return new Error(t("尝试次数过多，请稍后再登录。"));
+  return new Error(unavailable);
+}
+
+async function restoreAccount(sdk, Client, signal) {
+  const desktop = await desktopLanguage(Client, 'https://sys.' + skvTrust.zone_host, appId);
+  signal.throwIfAborted();
+  // Clear the last account's language even when SDK initialization fails.
+  await applyPreferences(desktop, null, signal);
+  signal.throwIfAborted();
+  await sdk.initBuckyOS(appId, {
+    zoneHost: skvTrust.zone_host, appId, runtimeType: 'Browser', defaultProtocol: 'https://', autoRenew: false,
+  });
+  signal.throwIfAborted();
+  const identity = await sdk.getCurrentIdentity();
+  signal.throwIfAborted();
+  if (!desktop) {
+    await applyPreferences(null, identity.kind === 'account' ? sdk : null, signal);
+    signal.throwIfAborted();
+  }
+  if (identity.kind === 'anonymous') return null;
+  if (identity.kind !== 'account') return {identity};
+  const account = await sdk.getAccountInfo();
+  if (!account || account.user_id !== identity.user_id) return null;
+  return {identity, session_token: account.session_token};
+}
+
+async function initialIdentity(sdk, Client) {
+  const controller = new AbortController();
+  const {signal} = controller;
+  backgroundRequests.add(controller);
+  const timeout = setTimeout(() => controller.abort(), 30000);
+  try {
+    return await Promise.race([
+      restoreAccount(sdk, Client, signal),
+      new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error(unavailable)))),
+    ]);
+  } finally {
+    clearTimeout(timeout);
+    backgroundRequests.delete(controller);
+    // This pinned SDK clears only its in-memory token when passed false.
+    sdk.logout(false);
+  }
+}
+
+async function platformIdentity(previous, epoch) {
+  let sdk, platform;
+  try {
+    sdk = await import('./wasm/buckyos.js');
+    if (generation !== epoch) throw new Error();
+    if (!previous) {
+      // logout(false) clears tokens but not the SDK's cached or pending preferences.
+      // Never share that state across sign-in attempts in the same document.
+      platform = await initialIdentity(new sdk.BuckyOSSDK('browser'), sdk.AppFrameClient);
+    }
+  } catch {
+    throw new Error(unavailable);
+  }
+  if (generation !== epoch) throw new Error(expired);
+  // SDK caches live tokens and folds HTTP errors into "anonymous". Recheck the
+  // platform cookie for every renewal and distinguish missing sessions from outages.
+  if (!platform) {
+    const {status, data} = await request('/sso_refresh', 'POST', null, undefined, true);
+    if (status !== 200) throw ssoError(status, !previous);
+    platform = data;
+  }
+  const {identity, session_token: token} = platform;
+  const subject = identity?.user_id;
+  if (previous && subject !== previous) throw new Error(switched);
+  if (identity?.kind !== 'account' || typeof subject !== 'string' || !subject || identity.restricted !== false ||
+      identity.zone_host !== skvTrust.zone_host) throw new Error(denied);
+  if (typeof token !== 'string' || !token) throw new Error(unavailable);
+  const claims = sdk.parseSessionTokenClaims(token);
+  const instance = appId + '@' + subject;
+  const instanceHash = await sha256(encoder.encode(instance));
+  if (claims?.iss !== 'verify-hub' || claims.token_use !== 'session' || claims.principal_kind !== 'user' ||
+      claims.external || claims.target_kind !== 'app' || claims.appid !== appId || claims.sub !== subject ||
+      claims.app_owner_user_id !== subject || claims.app_instance_id !== instance ||
+      b64url(instanceHash) !== skvTrust.instance_hash) throw new Error(denied);
+  if (!Number.isSafeInteger(claims.exp) || claims.exp * 1000 <= Date.now()) throw new Error(expired);
+  return {token, subject, instanceHash, exp: claims.exp};
+}
+
+async function exchangeBuckyOS(previous, epoch) {
+  const {token, subject, instanceHash, exp} = await platformIdentity(previous, epoch);
+  if (generation !== epoch) throw new Error(expired);
+  const nonce = randomBytes(32);
+  const {status, data} = await request('/account/buckyos_login', 'POST', token, undefined, true, {
+    'X-SKV-Login-Nonce': b64url(nonce),
+  });
+  if (status !== 200) throw ssoError(status);
+  const {session: access, expires_at: until} = data;
+  if (data.subject !== subject || typeof access !== 'string' || !access ||
+      !Number.isSafeInteger(until) || until > exp || until > Math.floor(Date.now() / 1000) + 300 ||
+      data.proof_public_key !== skvTrust.proof_public_key) throw new Error(t("无法验证服务端身份，请刷新页面后重试。"));
+  const proofKey = unb64url(skvTrust.proof_public_key);
+  try {
+    const message = frame([
+      {str: 'skv-buckyos-v1'}, {str: skvTrust.zone_host}, {bytes: instanceHash}, {str: subject},
+      {bytes: nonce}, {bytes: await sha256(encoder.encode(access))}, {u64: until}, {bytes: proofKey},
+    ]);
+    if (!(await verifyP256(pinnedKey, unb64url(data.signature), message))) throw identityFailure();
+  } catch {
+    throw new Error(t("无法验证服务端身份，请刷新页面后重试。"));
+  }
+  if (generation !== epoch || until * 1000 <= Date.now()) throw new Error(expired);
+  return {access, subject, proofKey, expiresAt: until * 1000};
+}
+
+export async function loginBuckyOS() {
+  if (!skvTrust || !appId || session || signingIn) throw identityFailure();
+  const epoch = ++generation;
+  signingIn = true;
+  try {
+    const auth = await exchangeBuckyOS(null, epoch);
+    if (generation !== epoch) throw new Error(expired);
+    session = auth;
+    scheduleRenewal(auth);
+    return auth.subject;
+  } finally {
+    if (generation === epoch) signingIn = false;
   }
 }
 
@@ -144,17 +324,17 @@ async function account(action, token, body, extraHeaders = {}) {
   const {data, status} = await request('/account/' + action,
     action === 'get_account_info' ? 'GET' : 'POST', token, body, true, extraHeaders);
   // sfo-account 0.2.2 reports business failures in an HTTP 200 envelope.
-  if (status === 429 || data?.err === 11) throw new Error('尝试次数过多，请稍后再登录。');
+  if (status === 429 || data?.err === 11) throw new Error(t("尝试次数过多，请稍后再登录。"));
   if (status !== 200 || data?.err !== 0 || !data.result) {
     throw new Error(action === 'login'
-      ? '登录失败，请检查账号、密码及系统时间。'
-      : '无法验证账号，请重新登录。');
+      ? t("登录失败，请检查账号、密码及系统时间。")
+      : t("无法验证账号，请重新登录。"));
   }
   return data.result;
 }
 
 function tokens(pair) {
-  if (!pair.session || !pair.refresh_session) throw new Error('登录信息不完整，请重新登录。');
+  if (!pair.session || !pair.refresh_session) throw new Error(t("登录信息不完整，请重新登录。"));
   return { access: pair.session, refresh: pair.refresh_session };
 }
 
@@ -201,6 +381,7 @@ async function verifyLoginProof(user, timestamp, nonceBytes, inner, pair) {
 }
 
 export async function login(user, password) {
+  if (skvTrust) throw identityFailure();
   requireSubtle();
   const start = view;
   const timestamp = Math.floor(Date.now() / 1000);
@@ -220,8 +401,8 @@ export async function login(user, password) {
     auth.verifyKey = verifyKey;
     auth.proofKey = unb64url(pair.proof_public_key);
     const info = await account('get_account_info', auth.access);
-    if (!info.subject || start !== view) throw new Error('登录已失效，请重试。');
-    if (auth.access !== pair.session) throw new Error('登录已失效，请重试。');
+    if (!info.subject || start !== view) throw new Error(t("登录已失效，请重试。"));
+    if (auth.access !== pair.session) throw new Error(t("登录已失效，请重试。"));
     closeChannel(session);
     session = auth;
     return info.subject;
@@ -230,13 +411,58 @@ export async function login(user, password) {
   }
 }
 
+function invalidate(message) {
+  logout();
+  document.dispatchEvent(new CustomEvent('expired', {detail: message}));
+}
+
+function identityChanged(event) {
+  // SDK storage notifications may invalidate access, never grant it.
+  if (event.key !== null && event.key !== 'buckyos.identity') return;
+  if (signingIn) return invalidate(t("BuckyOS 登录状态已变化，请重新登录。"));
+  if (!session?.expiresAt) return;
+  let identity;
+  try { identity = JSON.parse(event.newValue); } catch { /* Cleared or malformed identity. */ }
+  if (identity?.kind !== 'account' || identity.zone_host !== skvTrust.zone_host ||
+      identity.user_id !== session.subject || identity.restricted !== false) invalidate(switched);
+}
+
+function checkExpiry() {
+  if (session?.expiresAt && Date.now() >= session.expiresAt) invalidate(expired);
+}
+
+function scheduleRenewal(auth) {
+  clearTimeout(auth.renewTimer);
+  clearTimeout(auth.expiryTimer);
+  const remaining = auth.expiresAt - Date.now();
+  auth.expiryTimer = setTimeout(checkExpiry, remaining);
+  // Keep the hard deadline in force during renewal. A suspended tab or a slow
+  // exchange cannot resurrect the previous session after that deadline.
+  if (remaining > 5000) {
+    auth.renewTimer = setTimeout(() => {
+      checkExpiry();
+      if (session === auth) (auth.refreshing ??= renew(auth)).catch(() => {});
+    }, remaining - Math.min(30000, remaining / 4));
+  }
+}
+
 async function renew(auth) {
   const oldRefresh = auth.refresh;
-  let message = '会话失效，请重新登录。';
+  let message = t("会话失效，请重新登录。");
   for (const modal of document.querySelectorAll('dialog[data-transfer^="key."][open]')) {
     expireKeyDialog(modal);
   }
   try {
+    if (auth.expiresAt) {
+      closeChannel(auth);
+      const next = await exchangeBuckyOS(auth.subject, generation);
+      checkExpiry();
+      if (session !== auth) throw new Error(expired);
+      closeTransferDialogs();
+      Object.assign(auth, next);
+      scheduleRenewal(auth);
+      return;
+    }
     const nonce = randomBytes(32);
     const next = await account('refresh_session', oldRefresh, undefined, {
       'X-SKV-Refresh-Nonce': b64url(nonce),
@@ -259,26 +485,27 @@ async function renew(auth) {
       {bytes: await sha256(encoder.encode(next.refresh_session))},
     ]);
     if (!(await verifyP256(auth.verifyKey, signature, messageBytes))) throw identityFailure();
-    if (session !== auth) throw new Error('会话已失效，请重新登录。');
+    if (session !== auth) throw new Error(t("会话已失效，请重新登录。"));
     closeChannel(auth);
-    for (const modal of document.querySelectorAll('dialog[data-transfer][open]')) {
-      const pending = modal.querySelector('[aria-busy=true]');
-      clearPasswords(modal);
-      modal.querySelector('form').reset();
-      modal.close();
-      toast(pending ? '会话已刷新，操作结果请核对密钥列表和审计，切勿重复提交。' : '会话已刷新，请重新确认操作。');
-    }
+    closeTransferDialogs();
     auth.access = next.session;
     auth.refresh = next.refresh_session;
   } catch (error) {
-    if (error.relogin) message = error.message;
-    if (session === auth) {
-      logout();
-      document.dispatchEvent(new CustomEvent('expired', {detail: message}));
-    }
+    if (error.relogin || auth.expiresAt) message = error.message;
+    if (session === auth) invalidate(message);
     throw new Error(message);
   } finally {
     auth.refreshing = null;
+  }
+}
+
+function closeTransferDialogs() {
+  for (const modal of document.querySelectorAll('dialog[data-transfer][open]')) {
+    const pending = modal.querySelector('[aria-busy=true]');
+    clearPasswords(modal);
+    modal.querySelector('form').reset();
+    modal.close();
+    toast(pending ? t("会话已刷新，操作结果请核对密钥列表和审计，切勿重复提交。") : t("会话已刷新，请重新确认操作。"));
   }
 }
 
@@ -286,11 +513,15 @@ export async function api(path, {method = 'GET', body} = {}) {
   const auth = session;
   const page = view;
   function check() {
-    if (!auth || auth !== session || page !== view) throw new Error('页面已切换');
+    checkExpiry();
+    if (!auth || auth !== session || page !== view) throw new Error(t("页面已切换"));
   }
   check();
   const url = '/api/admin/v1' + path;
-  if (auth.refreshing) await auth.refreshing;
+  if (auth.refreshing) {
+    await auth.refreshing;
+    if (auth.expiresAt && method !== 'GET') throw new Error(t("会话已刷新，请重新确认操作。"));
+  }
   check();
   const token = auth.access;
   let result = await request(url, method, token, body);
@@ -299,7 +530,7 @@ export async function api(path, {method = 'GET', body} = {}) {
     if (auth.access === token) await (auth.refreshing ??= renew(auth));
     check();
     if (method !== 'GET') {
-      throw Object.assign(new Error('会话已刷新，本次操作未执行，请再次确认。'), {status: 401});
+      throw Object.assign(new Error(t("会话已刷新，本次操作未执行，请再次确认。")), {status: 401});
     }
     result = await request(url, method, auth.access, body);
     check();
@@ -308,7 +539,7 @@ export async function api(path, {method = 'GET', body} = {}) {
   if (status >= 200 && status < 300) return data;
   if (status === 401) {
     logout();
-    document.dispatchEvent(new CustomEvent('expired', {detail: '会话已失效，请重新登录。'}));
+    document.dispatchEvent(new CustomEvent('expired', {detail: t("会话已失效，请重新登录。")}));
   }
   throwOperationError(status, data, method, path);
 }
@@ -317,35 +548,35 @@ function throwOperationError(status, data, method, path) {
   if (data?.operation_completed) {
     const id = data.ak_id || data.key_id || data.id;
     const missing = data.ak_id && (path.endsWith('/rotate') || path === '/client-credentials');
-    const message = '操作已生效，但审计记录未确认。' + (id ? '对象 ' + id + '。' : '') +
-      (data.restored != null ? '已恢复 ' + data.restored + ' 项。' : '') +
-      (missing ? '未收到新凭据，请核对后轮换或吊销。' : '请勿重复提交。');
+    const message = t("操作已生效，但审计记录未确认。") + (id ? t("对象 {0}。", id) : '') +
+      (data.restored != null ? t("已恢复 {0} 项。", data.restored) : '') +
+      (missing ? t("未收到新凭据，请核对后轮换或吊销。") : t("请勿重复提交。"));
     throw Object.assign(new Error(message), {completed: true, status, data});
   }
   if (status === 423) {
     const state = data?.state;
     const message = state === 'uninitialized'
-      ? '密钥库尚未初始化，请设置口令后继续。'
-      : '密钥库已锁定，请输入解锁口令。';
+      ? t("密钥库尚未初始化，请设置口令后继续。")
+      : t("密钥库已锁定，请输入解锁口令。");
     throw Object.assign(new Error(message), {status, data, state});
   }
-  const keyError = path === 'vault.backup.v2' ? '备份失败，请检查密钥库解锁口令是否正确，以及新备份口令是否符合要求。' :
-    path === 'key.import' ? '请检查解锁口令、私钥格式和密钥信息。' :
-    path === 'key.private_view' ? '请检查解锁口令和密钥 ID。' : null;
+  const keyError = path === 'vault.backup.v2' ? t("备份失败，请检查密钥库解锁口令是否正确，以及新备份口令是否符合要求。") :
+    path === 'key.import' ? t("请检查解锁口令、私钥格式和密钥信息。") :
+    path === 'key.private_view' ? t("请检查解锁口令和密钥 ID。") : null;
   const message = {
-    400: keyError || (path === 'vault.restore' ? '无法恢复，请检查加密包是否完整、口令是否正确。' : '参数无效，请检查输入和筛选条件。'),
-    401: '请重新登录。', 403: '没有权限执行此操作。', 404: '记录不存在或已被删除。',
-    429: keyError ? '口令尝试次数或并发操作过多，请稍后再试。' : '当前操作过多，请稍后再试。',
-    409: path === 'key.import' ? '密钥已存在、已吊销或密钥库已满，请核对后再试。' : '记录重复或状态冲突，请刷新后核对。',
-    413: '提交内容过大。',
-    503: method === 'GET' ? '服务暂不可用，请检查服务配置和存储状态。' : '服务不可用或提交结果未知，请刷新核对后再操作。',
+    400: keyError || (path === 'vault.restore' ? t("无法恢复，请检查加密包是否完整、口令是否正确。") : t("参数无效，请检查输入和筛选条件。")),
+    401: t("请重新登录。"), 403: t("没有权限执行此操作。"), 404: t("记录不存在或已被删除。"),
+    429: keyError ? t("口令尝试次数或并发操作过多，请稍后再试。") : t("当前操作过多，请稍后再试。"),
+    409: path === 'key.import' ? t("密钥已存在、已吊销或密钥库已满，请核对后再试。") : t("记录重复或状态冲突，请刷新后核对。"),
+    413: t("提交内容过大。"),
+    503: method === 'GET' ? t("服务暂不可用，请检查服务配置和存储状态。") : t("服务不可用或提交结果未知，请刷新核对后再操作。"),
   }[status];
-  throw Object.assign(new Error(message || '请求失败（' + status + '）'), {status, data});
+  throw Object.assign(new Error(message || t("请求失败（{0}）", status)), {status, data});
 }
 
 export const esc = value => String(value ?? '—').replace(/[&<>"']/g, ch =>
   ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'})[ch]);
-export const fmt = seconds => seconds == null ? '—' : new Date(seconds * 1000).toLocaleString('zh-CN', {hour12:false});
+export const fmt = seconds => seconds == null ? '—' : new Date(seconds * 1000).toLocaleString(locale, {hourCycle:'h23'});
 export const pill = (text, tone = '') => `<span class="pill ${esc(tone)}">${esc(text)}</span>`;
 export const field = (label, control) => `<label class="field"><span>${esc(label)}</span>${control}</label>`;
 export const select = (name, options) => `<select name="${esc(name)}">${options.map(([v, t]) =>
@@ -370,9 +601,9 @@ export function dateTimeField(label, name, { ms, minutes = false, optional = fal
   return `<div class="field local-date-time" role="group" aria-label="${esc(label)}">
     <span>${esc(label)}</span>
     <div class="date-time-inputs">
-      <input type="date" name="${esc(name)}" aria-label="${esc(label)} 日期" value="${day}" ${required}>
-      <input type="text" name="${esc(name)}_time" aria-label="${esc(label)} 时分${minutes ? '' : '秒'}（${format}）"
-        placeholder="${format}" title="请输入 ${format} 格式的时间" pattern="${pattern}"
+      <input type="date" name="${esc(name)}" aria-label="${t("{0} 日期", esc(label))}" value="${day}" ${required}>
+      <input type="text" name="${esc(name)}_time" aria-label="${t("{0} 时分{1}（{2}）", esc(label), minutes ? '' : t("秒"), format)}"
+        placeholder="${format}" title="${t("请输入 {0} 格式的时间", format)}" pattern="${pattern}"
         value="${time.slice(0, format.length)}" ${required}>
     </div>
   </div>`;
@@ -386,7 +617,7 @@ export function readLocalDateTime(form, name, { minutes = false, optional = fals
   const ms = Date.parse(`${day}T${clock}`);
   // Reject normalized invalid dates and local times skipped by daylight saving.
   if (!day || !time || localDateTime(ms) !== `${day} ${clock}`) {
-    throw new Error('请填写完整有效的本地日期和时间');
+    throw new Error(t("请填写完整有效的本地日期和时间"));
   }
   return ms;
 }
@@ -405,15 +636,13 @@ export function toast(text) {
 export async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
-    toast('已复制到剪贴板');
+    toast(t("已复制到剪贴板"));
     return true;
   } catch {
-    toast('无法访问剪贴板，请手动复制。');
+    toast(t("无法访问剪贴板，请手动复制。"));
     return false;
   }
 }
-
-export const newPassphraseRule = '口令至少 10 个字符，须包含大写字母 A–Z、小写字母 a–z、数字 0–9 和 ASCII 标点（如 ! 或 @）。空格不算标点。';
 
 export function validateNewPassphrase(text) {
   // Unicode mode counts code points, including when a character uses two UTF-16 units.
@@ -423,49 +652,48 @@ export function validateNewPassphrase(text) {
 }
 
 function checkVaultPassphrase(text) {
-  if (typeof text !== 'string' || !text) throw new Error('请输入解锁口令。');
+  if (typeof text !== 'string' || !text) throw new Error(t("请输入解锁口令。"));
   const bytes = encoder.encode(text);
   const length = bytes.length;
   bytes.fill(0);
-  if (length > 1024) throw new Error('解锁口令不能超过 1024 字节。');
+  if (length > 1024) throw new Error(t("解锁口令不能超过 1024 字节。"));
 }
 
 function vaultOperation(state) {
   if (state === 'locked') {
     return {
-      purpose: 'unlock', label: '解锁密钥库',
-      status: '密钥库已锁定，请输入解锁口令。',
+      purpose: 'unlock', label: t("解锁密钥库"),
+      status: t("密钥库已锁定，请输入解锁口令。"),
     };
   }
   if (state === 'uninitialized') {
     return {
-      purpose: 'initialize', label: '设置口令',
-      status: '密钥库尚未初始化。请设置新口令并再次确认；首次真正保存密钥时才创建密钥库文件。',
+      purpose: 'initialize', label: t("设置口令"),
+      status: t("密钥库尚未初始化。请设置新口令并再次确认；首次真正保存密钥时才创建密钥库文件。"),
     };
   }
-  throw new Error('无法识别的密钥库状态，请刷新后重试。');
+  throw new Error(t("无法识别的密钥库状态，请刷新后重试。"));
 }
-
-const stateNames = {locked: '已锁定', uninitialized: '未初始化', unlocked: '已解锁'};
 
 function vaultUnlockBody(state) {
   const op = vaultOperation(state);
   return `<p class="muted">${esc(op.status)}</p>
-    ${state === 'uninitialized' ? `<p class="muted">${esc(newPassphraseRule)}解锁口令不能超过 1024 字节。</p>` : ''}
-    ${field('解锁口令', '<input name="passphrase" type="password" autocomplete="off" required>')}
-    ${state === 'uninitialized' ? field('确认口令', '<input name="confirm" type="password" autocomplete="off" required>') : ''}
-    <p class="muted">口令只保存在当前表单和必要的加解密内存中，关闭、退出或切换页面即清空；不会写入 URL、浏览器存储或提示消息。</p>`;
+    ${state === 'uninitialized' ? `<p class="muted">${t("{0}解锁口令不能超过 1024 字节。", esc(newPassphraseRule))}</p>` : ''}
+    ${field(t("解锁口令"), '<input name="passphrase" type="password" autocomplete="off" required>')}
+    ${state === 'uninitialized' ? field(t("确认口令"), '<input name="confirm" type="password" autocomplete="off" required>') : ''}
+    <p class="muted">${t("口令只保存在当前表单和必要的加解密内存中，关闭、退出或切换页面即清空；不会写入 URL、浏览器存储或提示消息。")}</p>`;
 }
 
 async function channelRequest(op, payload, transfer) {
   const auth = session;
   const page = view;
   const hash = location.hash;
-  if (!auth) throw new Error('请重新登录。');
+  if (!auth) throw new Error(t("请重新登录。"));
   const token = auth.access;
   const current = () => session === auth && auth.access === token && page === view;
-  const changed = () => new Error('页面或会话已变化，请核对当前状态。');
+  const changed = () => new Error(t("页面或会话已变化，请核对当前状态。"));
   const check = () => {
+    checkExpiry();
     if (!current() || auth.refreshing || (op.startsWith('key.') && hash !== location.hash) ||
         (transfer && (!transfer.modal.open ||
         !transfer.modal.isConnected || transfer.signal.aborted))) throw changed();
@@ -477,6 +705,7 @@ async function channelRequest(op, payload, transfer) {
     check();
     const url = new URL('/api/admin/v1/secure-channel', location.href);
     url.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    if (auth.expiresAt && url.protocol !== 'wss:') throw identityFailure();
     const channel = auth.channel ??= new SecureChannel({url, publicKey: auth.proofKey, token});
     await channel.connect();
     check();
@@ -489,19 +718,19 @@ async function channelRequest(op, payload, transfer) {
     if (!current()) throw changed();
     if (error.identityFailure) throw identityFailure();
     if (error.unknownResult) {
-      if (transfer) throw new Error('连接已断开，操作结果未知。请核对密钥列表和审计，切勿重复提交。');
+      if (transfer) throw new Error(t("连接已断开，操作结果未知。请核对密钥列表和审计，切勿重复提交。"));
       let state;
       try { state = (await api('/vault/state')).state; } catch { /* Outcome is still unknown. */ }
       if (!current()) throw changed();
-      const detail = stateNames[state] ? '当前状态为' + stateNames[state] + '。' : '';
-      throw new Error('连接已断开，操作结果未知。' + detail + '请核对状态，切勿重复提交。');
+      const detail = stateNames[state] ? t("当前状态为{0}。", stateNames[state]) : '';
+      throw new Error(t("连接已断开，操作结果未知。") + detail + t("请核对状态，切勿重复提交。"));
     }
     if (error.status === 401) response = {status: 401};
     else if (error.status) {
       if (transfer) throwOperationError(error.status, null, 'POST', op);
       throw error;
     }
-    else throw new Error('无法建立安全通道，请检查管理台资源和网关连接。');
+    else throw new Error(t("无法建立安全通道，请检查管理台资源和网关连接。"));
   }
   try {
     check();
@@ -513,7 +742,7 @@ async function channelRequest(op, payload, transfer) {
   if (status === 401) {
     closeChannel(auth);
     await (auth.refreshing ??= renew(auth));
-    throw new Error('会话已刷新，请重新确认操作。');
+    throw new Error(t("会话已刷新，请重新确认操作。"));
   }
   return response;
 }
@@ -545,17 +774,17 @@ async function sendTransfer(op, payload, modal, bytes) {
 export async function transferVault(purpose, metadata, modal, file) {
   if (purpose === 'backup') {
     checkVaultPassphrase(metadata?.passphrase);
-    if (!validateNewPassphrase(metadata.backup_passphrase)) throw new Error('新备份' + newPassphraseRule);
+    if (!validateNewPassphrase(metadata.backup_passphrase)) throw new Error(t("新备份{0}", newPassphraseRule));
     return sendTransfer('vault.backup.v2', JSON.stringify(metadata), modal);
   }
-  if (purpose !== 'restore' || !file) throw new Error('请选择备份文件。');
-  if (!metadata) throw new Error('请输入口令。');
-  if (!file.size || file.size > 32 * 1024 * 1024) throw new Error('请选择不超过 32 MiB 的非空加密包');
-  const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw new Error('无法读取备份文件，请重新选择'); }));
+  if (purpose !== 'restore' || !file) throw new Error(t("请选择备份文件。"));
+  if (!metadata) throw new Error(t("请输入口令。"));
+  if (!file.size || file.size > 32 * 1024 * 1024) throw new Error(t("请选择不超过 32 MiB 的非空加密包"));
+  const bytes = new Uint8Array(await file.arrayBuffer().catch(() => { throw new Error(t("无法读取备份文件，请重新选择")); }));
   try {
-    if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'SKVX') throw new Error('文件不是 SKVX 加密备份包');
+    if (String.fromCharCode(...bytes.subarray(0, 4)) !== 'SKVX') throw new Error(t("文件不是 SKVX 加密备份包"));
     if (!modal.open || modal.querySelector('[name=bundle]').files[0] !== file ||
-        !modal.querySelector('[name=confirm]').checked) throw new Error('请重新选择文件并确认追加。');
+        !modal.querySelector('[name=confirm]').checked) throw new Error(t("请重新选择文件并确认追加。"));
     return await sendTransfer('vault.restore', metadata, modal, bytes);
   } finally {
     bytes.fill(0);
@@ -565,7 +794,7 @@ export async function transferVault(purpose, metadata, modal, file) {
 export async function transferKey(op, metadata, modal, bytes) {
   const passphrase = encoder.encode(metadata.passphrase);
   try {
-    if (!metadata.passphrase || passphrase.length > 1024) throw new Error('口令不能为空且不能超过 1024 字节。');
+    if (!metadata.passphrase || passphrase.length > 1024) throw new Error(t("口令不能为空且不能超过 1024 字节。"));
     return sendTransfer(op, JSON.stringify(metadata), modal, bytes);
   } finally {
     passphrase.fill(0);
@@ -579,9 +808,9 @@ async function submitVaultUnlock(purpose, passphrase) {
     return {auditWarning: true};
   }
   if (status !== 200) {
-    throw Object.assign(new Error('操作失败（' + status + '）。'), {status, state: data?.state, code: data?.code});
+    throw Object.assign(new Error(t("操作失败（{0}）。", status)), {status, state: data?.state, code: data?.code});
   }
-  if (data?.state !== 'unlocked') throw new Error('解锁结果无效，请刷新后核对。');
+  if (data?.state !== 'unlocked') throw new Error(t("解锁结果无效，请刷新后核对。"));
   return {auditWarning: false};
 }
 
@@ -592,7 +821,7 @@ async function performVaultUnlock(formEl, state, onUnlocked) {
   checkVaultPassphrase(passphrase);
   if (state === 'uninitialized') {
     if (!validateNewPassphrase(passphrase)) throw new Error(newPassphraseRule);
-    if (passphrase !== values.get('confirm')) throw new Error('两次输入的口令不一致。');
+    if (passphrase !== values.get('confirm')) throw new Error(t("两次输入的口令不一致。"));
   }
   try {
     requireSubtle();
@@ -607,7 +836,7 @@ async function performVaultUnlock(formEl, state, onUnlocked) {
         throw error;
       }
       if (error.status === 400) {
-        throw Object.assign(new Error('解锁口令错误或密钥库损坏，请核对后重试。'), {status: 400});
+        throw Object.assign(new Error(t("解锁口令错误或密钥库损坏，请核对后重试。")), {status: 400});
       }
       if (error.status === 409) {
         clearPasswords(formEl);
@@ -618,22 +847,22 @@ async function performVaultUnlock(formEl, state, onUnlocked) {
         } catch {
           // The state lookup only refines the message; never replay the operation.
         }
-        const label = stateNames[current] ?? current ?? '未知';
-        throw Object.assign(new Error('密钥库状态已变化（当前：' + label + '），本次口令未生效。'), {status: 409});
+        const label = stateNames[current] ?? current ?? t("未知");
+        throw Object.assign(new Error(t("密钥库状态已变化（当前：{0}），本次口令未生效。", label)), {status: 409});
       }
-      if (error.status === 429) throw Object.assign(new Error('尝试次数过多，请稍后再试。'), {status: 429});
-      if (error.status === 413) throw Object.assign(new Error('提交内容过大。'), {status: 413});
+      if (error.status === 429) throw Object.assign(new Error(t("尝试次数过多，请稍后再试。")), {status: 429});
+      if (error.status === 413) throw Object.assign(new Error(t("提交内容过大。")), {status: 413});
       if (error.status === 503 && error.code === 'MEMORY_PROTECTION_FAILED') {
-        throw Object.assign(new Error('主密钥内存保护失败，密钥库未打开。请检查服务器的内存锁定额度后重试。'), {status: 503});
+        throw Object.assign(new Error(t("主密钥内存保护失败，密钥库未打开。请检查服务器的内存锁定额度后重试。")), {status: 503});
       }
-      if (error.status === 503) throw Object.assign(new Error('服务暂不可用，操作未确认，请核对状态。'), {status: 503});
+      if (error.status === 503) throw Object.assign(new Error(t("服务暂不可用，操作未确认，请核对状态。")), {status: 503});
       throw error;
     }
     clearPasswords(formEl);
     if (outcome.auditWarning) {
-      toast('密钥库已解锁，但审计记录未确认。');
+      toast(t("密钥库已解锁，但审计记录未确认。"));
     } else {
-      toast(state === 'locked' ? '密钥库已解锁' : '密钥库口令已设置');
+      toast(state === 'locked' ? t("密钥库已解锁") : t("密钥库口令已设置"));
     }
     await onUnlocked?.();
   } finally {
@@ -643,7 +872,7 @@ async function performVaultUnlock(formEl, state, onUnlocked) {
 
 export function openVaultUnlock(state, onUnlocked) {
   const op = vaultOperation(state);
-  const title = state === 'uninitialized' ? '设置密钥库口令' : '解锁密钥库';
+  const title = state === 'uninitialized' ? t("设置密钥库口令") : t("解锁密钥库");
   const modal = dialog(title, vaultUnlockBody(state), {
     submit: op.label,
     async onSubmit(_values, current) {
@@ -655,13 +884,13 @@ export function openVaultUnlock(state, onUnlocked) {
 }
 
 export function renderVaultUnlock(container, state, onUnlocked) {
-  const op = vaultOperation(state);
-  container.innerHTML = `<form class="card" data-vault-unlock autocomplete="off">
-    <h3>${esc(op.label)}</h3>
+  const markup = () => `<form class="card" data-vault-unlock autocomplete="off">
+    <h3>${esc(vaultOperation(state).label)}</h3>
     ${vaultUnlockBody(state)}
     <div class="error" role="alert"></div>
-    <div class="actions"><button class="btn primary" type="submit">${esc(op.label)}</button></div>
+    <div class="actions"><button class="btn primary" type="submit">${esc(vaultOperation(state).label)}</button></div>
   </form>`;
+  container.innerHTML = markup();
   const formEl = container.querySelector('form');
   const error = formEl.querySelector('[role=alert]');
   const button = formEl.querySelector('button[type=submit]');
@@ -669,8 +898,7 @@ export function renderVaultUnlock(container, state, onUnlocked) {
     event.preventDefault();
     if (button.disabled) return;
     button.disabled = true;
-    const label = button.textContent;
-    button.textContent = '提交中…';
+    button.textContent = t("提交中…");
     error.textContent = '';
     try {
       await performVaultUnlock(formEl, state, onUnlocked);
@@ -680,9 +908,13 @@ export function renderVaultUnlock(container, state, onUnlocked) {
     } finally {
       if (formEl.isConnected) {
         button.disabled = false;
-        button.textContent = label;
+        button.textContent = vaultOperation(state).label;
       }
     }
+  };
+  return () => {
+    refreshLabels(container, markup());
+    if (button.disabled) button.textContent = t("提交中…");
   };
 }
 
@@ -691,7 +923,7 @@ function expireKeyDialog(modal) {
   const pending = modal.querySelector('[aria-busy=true]');
   modal.querySelector('form').reset();
   modal.close();
-  toast(pending ? '会话已过期，请核对密钥列表和审计，切勿重复提交。' : '会话已过期，请刷新列表后重新确认。');
+  toast(pending ? t("会话已过期，请核对密钥列表和审计，切勿重复提交。") : t("会话已过期，请刷新列表后重新确认。"));
 }
 
 // JWT expiry only limits local display. The server still authorizes each operation.
@@ -722,10 +954,10 @@ export function dialog(title, bodyHTML, {submit, onSubmit, danger, drawer, trans
   if (drawer) el.className = 'drawer';
   el.setAttribute('aria-label', title);
   el.innerHTML = `<form autocomplete="off">
-    <header><h2>${esc(title)}</h2><button type="button" class="close" aria-label="关闭">×</button></header>
+    <header><h2>${esc(title)}</h2><button type="button" class="close" aria-label="${t("关闭")}">×</button></header>
     <section>${bodyHTML}</section>
     <div class="error" role="alert"></div>
-    <footer><button type="button" class="btn close">${submit ? '取消' : '关闭'}</button>
+    <footer><button type="button" class="btn close">${submit ? t("取消") : t("关闭")}</button>
     ${submit ? `<button class="btn ${danger ? 'danger' : 'primary'}" type="submit">${esc(submit)}</button>` : ''}</footer>
   </form>`;
   const form = el.querySelector('form');
@@ -734,9 +966,9 @@ export function dialog(title, bodyHTML, {submit, onSubmit, danger, drawer, trans
   let busy = false;
   const cancel = () => {
     if (busy && transfer === 'restore') {
-      toast('恢复可能已提交，请核对密钥列表和审计，切勿重复提交。');
+      toast(t("恢复可能已提交，请核对密钥列表和审计，切勿重复提交。"));
     }
-    if (busy && keyTransfer) toast('操作可能已提交，请核对密钥列表和审计，切勿重复提交。');
+    if (busy && keyTransfer) toast(t("操作可能已提交，请核对密钥列表和审计，切勿重复提交。"));
     if (keyTransfer) form.reset();
     el.close();
   };
@@ -765,7 +997,7 @@ export function dialog(title, bodyHTML, {submit, onSubmit, danger, drawer, trans
     error.textContent = '';
     const button = form.querySelector('footer [type=submit]');
     button.disabled = true;
-    button.textContent = '提交中…';
+    button.textContent = t("提交中…");
     try {
       if (await onSubmit(values, el) !== false) el.close();
     } catch (e) {
@@ -779,7 +1011,7 @@ export function dialog(title, bodyHTML, {submit, onSubmit, danger, drawer, trans
       if (e.completed) {
         el.close();
         document.dispatchEvent(new Event('reload-list'));
-        dialog('操作已生效', `<p class="error">${esc(e.message)}</p>`);
+        dialog(t("操作已生效"), `<p class="error">${esc(e.message)}</p>`);
       } else {
         error.textContent = e.message;
         error.scrollIntoView({block:'nearest'});
@@ -800,19 +1032,43 @@ export function dialog(title, bodyHTML, {submit, onSubmit, danger, drawer, trans
   return el;
 }
 
+// List templates have the same structure in every language. Copy only their
+// text and translated attributes. Live controls, listeners and asynchronously
+// populated slots (empty in the template) stay in place.
+function refreshLabels(container, html) {
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  function update(target, source) {
+    source.childNodes.forEach((node, i) => {
+      const current = target.childNodes[i];
+      if (current?.nodeName !== node.nodeName) return;
+      if (node.nodeType === Node.TEXT_NODE) {
+        if (current.data !== node.data) current.data = node.data;
+      } else if (node.nodeType === Node.ELEMENT_NODE) {
+        for (const attr of ['title', 'aria-label', 'placeholder']) {
+          if (node.hasAttribute(attr)) current.setAttribute(attr, node.getAttribute(attr));
+        }
+        update(current, node);
+      }
+    });
+  }
+  update(container, template.content);
+}
+
 // Freeze each submitted filter set for its full cursor chain, even if fields are edited.
 export function list(root, initial, {
-  path, filters, actions = '', render, bind, query, onLocked,
+  path, filters, actions, render, bind, query, onLocked,
   cursorName = 'cursor', nextField = 'next_cursor',
 }) {
-  root.innerHTML = `
-    <div class="actions">${actions}</div>
-    <form class="filters">${filters}
-      <div class="actions"><button class="btn primary">查询</button>
-      <button class="btn" type="button" data-reset>重置</button></div>
+  const layout = () => `
+    <div class="actions">${actions()}</div>
+    <form class="filters">${filters()}
+      <div class="actions"><button class="btn primary">${t("查询")}</button>
+      <button class="btn" type="button" data-reset>${t("重置")}</button></div>
     </form>
     <div class="results" aria-live="polite"></div>
     <div class="pager"></div>`;
+  root.innerHTML = layout();
   const form = root.querySelector('.filters');
   const results = root.querySelector('.results');
   const pager = root.querySelector('.pager');
@@ -824,9 +1080,15 @@ export function list(root, initial, {
   let cursors;
   const reload = () => load(0);
   root.addEventListener('reload-list', reload);
+  let refreshResults;
+  root.addEventListener('locale', () => {
+    refreshLabels(root, layout());
+    refreshResults?.();
+  });
   async function load(index, source) {
     const id = ++revision;
-    results.innerHTML = '<div class="empty">正在加载…</div>';
+    refreshResults = () => { results.innerHTML = `<div class="empty">${t("正在加载…")}</div>`; };
+    refreshResults();
     pager.replaceChildren();
     try {
       if (source || !applied) {
@@ -845,20 +1107,26 @@ export function list(root, initial, {
       results.innerHTML = render(data);
       const next = data[nextField];
       if (next != null) cursors[index + 1] = next;
+      const pagination = () => `<button class="btn" ${index ? '' : 'disabled'}>${t("上一页")}</button>
+          ${t("第 {0} 页", index + 1)}<button class="btn" ${next == null ? 'disabled' : ''}>${t("下一页")}</button>`;
       if (index || next != null) {
-        pager.innerHTML = `<button class="btn" ${index ? '' : 'disabled'}>上一页</button>
-          第 ${index + 1} 页<button class="btn" ${next == null ? 'disabled' : ''}>下一页</button>`;
+        pager.innerHTML = pagination();
         pager.firstElementChild.onclick = () => load(index - 1);
         pager.lastElementChild.onclick = () => load(index + 1);
       }
       bind?.(root, reload, data);
+      refreshResults = () => {
+        refreshLabels(results, render(data));
+        if (pager.childElementCount) refreshLabels(pager, pagination());
+      };
     } catch (e) {
       if (revision !== id || !root.isConnected) return;
+      refreshResults = null;
       if (e.status === 423 && onLocked) {
         results.replaceChildren();
         pager.replaceChildren();
         bind?.(root, reload, null);
-        onLocked(results, e.state, reload);
+        refreshResults = onLocked(results, e.state, reload);
         return;
       }
       results.innerHTML = `<div class="error" role="alert">${esc(e.message)}</div>`;

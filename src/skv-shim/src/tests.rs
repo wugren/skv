@@ -619,7 +619,10 @@ async fn integration_t006_transport_guard() {
     })
     .await;
     let client = AgentClient::new(&config_for(&redirect.url("/"))).unwrap();
-    assert_eq!(client.list_keys().await.unwrap_err(), ClientError::Http(302));
+    assert_eq!(
+        client.list_keys().await.unwrap_err(),
+        ClientError::Http { status: 302, code: None }
+    );
     assert_eq!(redirect.requests().len(), 1);
     assert!(target.requests().is_empty());
 
@@ -1030,21 +1033,30 @@ async fn dv_t013_old_server_no_admin_fallback() {
     let client = AgentClient::new(&config_for(&server.url("/"))).unwrap();
     assert_eq!(
         client.list_keys().await.unwrap_err(),
-        ClientError::Http(404)
+        ClientError::Http {
+            status: 404,
+            code: Some("NOT_FOUND".to_owned())
+        }
     );
     assert_eq!(
         client
             .bind(b"host", b"session", b"signature", false)
             .await
             .unwrap_err(),
-        ClientError::Http(404)
+        ClientError::Http {
+            status: 404,
+            code: Some("NOT_FOUND".to_owned())
+        }
     );
     assert_eq!(
         client
             .sign(Some(&"A".repeat(43)), b"key", b"data", 0)
             .await
             .unwrap_err(),
-        ClientError::Http(404)
+        ClientError::Http {
+            status: 404,
+            code: Some("NOT_FOUND".to_owned())
+        }
     );
     let requests = server.requests();
     assert_eq!(requests.len(), 3);

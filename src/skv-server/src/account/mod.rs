@@ -7,6 +7,8 @@ use sfo_account::AccountServer;
 use crate::HyperHttpServer;
 
 mod config;
+mod buckyos;
+mod sso;
 mod contract;
 mod credentials;
 mod events;
@@ -20,6 +22,8 @@ mod signing_key;
 mod tests;
 
 pub use config::{AdminAccountConfig, AdminAuthError, AdminLoginRateLimitConfig};
+pub use buckyos::AppRuntime;
+pub use sso::{register_app, AppLoginListener};
 pub use credentials::AdminIdentity;
 pub use events::{LoginEvent, LoginEventListener, LoginOutcome};
 pub use http::AdminAuthenticator;

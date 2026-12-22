@@ -84,6 +84,30 @@ pub(crate) fn register(
 ) -> Result<Channel, AdminAuthError> {
     let listener = Arc::new(login::LoginAudit(storage.audit.clone()));
     let auth = Arc::new(account::register_with_login_listener(server, config, limits, listener)?);
+    register_routes(server, auth, storage, vault, runtime)
+}
+
+pub(crate) fn register_app(
+    server: &mut HyperHttpServer,
+    app: Arc<account::AppRuntime>,
+    limits: AdminLoginRateLimitConfig,
+    storage: Arc<ServiceStorage>,
+    vault: Arc<VaultSession>,
+    runtime: RuntimeInfo,
+) -> Result<(Channel, [u8; 65]), AdminAuthError> {
+    let listener = Arc::new(login::LoginAudit(storage.audit.clone()));
+    let auth = Arc::new(account::register_app(server, app, limits, listener)?);
+    let pin = auth.proof_public_key();
+    Ok((register_routes(server, auth, storage, vault, runtime)?, pin))
+}
+
+fn register_routes(
+    server: &mut HyperHttpServer,
+    auth: Arc<AdminAuthenticator>,
+    storage: Arc<ServiceStorage>,
+    vault: Arc<VaultSession>,
+    runtime: RuntimeInfo,
+) -> Result<Channel, AdminAuthError> {
     query::register(server, auth.clone(), storage.audit.clone());
     sign_logs::register(server, auth.clone(), storage.clone());
     keys::register(server, auth.clone(), storage.clone(), vault.clone());

@@ -183,3 +183,52 @@ async fn t004_access() {
         }
     }
 }
+
+
+#[tokio::test]
+async fn t005_vault_reason_codes_and_signing_mode() {
+    let service = Service::start(8, true).await;
+    let pair = service.login(true).await;
+    let store = service.storage.logs.get().unwrap();
+    let source: std::net::IpAddr = "192.0.2.7".parse().unwrap();
+    let locked = LogEntry {
+        occurred_at_ms: 10,
+        event_kind: EventKind::SignRequest,
+        outcome: Outcome::Error,
+        client_id: Some(ClientId([0xab; 16])),
+        key_id: None,
+        source_ip: Some(source),
+        duration_ms: Some(2),
+        reason_code: Some(ReasonCode::VaultLocked),
+        signing_mode: None,
+    };
+    let uninitialized = LogEntry {
+        occurred_at_ms: 11,
+        reason_code: Some(ReasonCode::VaultUninitialized),
+        signing_mode: Some(SigningMode::Unbound),
+        ..locked
+    };
+    store.add_log(locked).await.unwrap();
+    store.add_log(uninitialized).await.unwrap();
+
+    let page = get(&service, &pair, &format!("{LIST}&reason_code=vault_locked"), StatusCode::OK).await;
+    assert_eq!(ids(&page), vec![1]);
+    assert_eq!(page["entries"][0]["reason_code"], "vault_locked");
+    assert_eq!(page["entries"][0]["signing_mode"], Value::Null);
+    assert_eq!(page["entries"][0]["event_kind"], "sign_request");
+
+    let detail = get(&service, &pair, "/1", StatusCode::OK).await;
+    assert_eq!(detail, page["entries"][0]);
+
+    let page = get(&service, &pair, &format!("{LIST}&reason_code=vault_uninitialized"), StatusCode::OK).await;
+    assert_eq!(ids(&page), vec![2]);
+    assert_eq!(page["entries"][0]["reason_code"], "vault_uninitialized");
+    assert_eq!(page["entries"][0]["signing_mode"], "unbound");
+}
+
+#[tokio::test]
+async fn t006_removed_key_unavailable_rejected() {
+    let service = Service::start(8, true).await;
+    let pair = service.login(true).await;
+    get(&service, &pair, &format!("{LIST}&reason_code=key_unavailable"), StatusCode::BAD_REQUEST).await;
+}

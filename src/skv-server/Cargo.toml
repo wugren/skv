@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+buckyos-web = []
+
 [dependencies]
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 crypto-primes = { version = "0.7", default-features = false }

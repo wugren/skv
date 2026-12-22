@@ -122,6 +122,22 @@ begin
   end;
 end;
 
+procedure StartLoginAgent;
+var
+  Approval: AnsiString;
+  ExitCode: Integer;
+begin
+  if RegQueryBinaryValue(HKLM,
+      'Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run',
+      'skv-shim', Approval) then begin
+    if Length(Approval) = 0 then exit;
+    if (Ord(Approval[1]) and 1) <> 0 then exit;
+  end;
+  if not ExecAsOriginalUser(ExpandConstant('{app}\skv-shim-launcher.exe'),
+      '', ExpandConstant('{app}'), SW_HIDE, ewNoWait, ExitCode) then
+    Log('Could not start the user Agent; it will start at login.');
+end;
+
 procedure CurStepChanged(CurStep: TSetupStep);
 begin
   if CurStep = ssPostInstall then begin
@@ -129,6 +145,7 @@ begin
     PathUpdateFailed := True;
     UpdatePath(True);
     PathUpdateFailed := False;
+    StartLoginAgent;
   end;
 end;
 

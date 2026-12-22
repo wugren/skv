@@ -9,7 +9,11 @@ use clap::{Args, CommandFactory, Parser, Subcommand};
 mod agent;
 mod client;
 mod config;
+mod connect;
+mod connection;
+mod instance;
 mod endpoint;
+mod logging;
 mod protocol;
 mod ssh_config;
 #[cfg(test)]
@@ -35,6 +39,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Configure skv-server and start or restart the current user's background Agent
+    Connect(connection::ConnectArgs),
     /// Add or update a host block and include the managed config in ~/.ssh/config
     Add(AddArgs),
     /// Remove a host block and clean up the managed Include from ~/.ssh/config
@@ -79,6 +85,13 @@ fn parse_cli() -> Cli {
             if !error.use_stderr() {
                 error.exit();
             }
+            // clap can echo rejected argument values. Never print a connect invocation.
+            if std::env::args_os().skip(1).any(|arg| {
+                arg == "connect" || arg.to_string_lossy().starts_with("--auth-key")
+            }) {
+                eprintln!("error: invalid connect arguments\n\nUsage: skv-shim connect --help");
+                std::process::exit(error.exit_code());
+            }
             let rendered = error.render().to_string();
             let _ = error.print();
             if !rendered.contains("Usage:") {
@@ -97,6 +110,13 @@ fn main() -> ExitCode {
     let cli = parse_cli();
     match cli.command {
         None => run(cli.config),
+        Some(Commands::Connect(args)) => {
+            let remove_env = args.auth_key_env.clone();
+            let result = connection::parse_args(args).and_then(|config| {
+                runtime()?.block_on(connect::activate(config, remove_env.as_deref()))
+            });
+            report(result)
+        }
         Some(Commands::Add(args)) => {
             run_config_command(args.config, |shim| ssh_config::add(shim, &args.host))
         }
@@ -113,28 +133,24 @@ fn run_config_command<F>(explicit: Option<PathBuf>, action: F) -> ExitCode
 where
     F: FnOnce(&config::ShimConfig) -> Result<(), String>,
 {
-    let path = match config::resolve_path(explicit.as_deref()) {
-        Ok(path) => path,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "{}: {error}", env!("CARGO_PKG_NAME"));
-            return ExitCode::FAILURE;
-        }
-    };
-    let shim = match config::load_from(&path) {
-        Ok(shim) => shim,
-        Err(error) => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "{}: {}: {error}",
-                env!("CARGO_PKG_NAME"),
-                path.display()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    match action(&shim) {
+    report(load(explicit.as_deref()).and_then(|shim| action(&shim)))
+}
+
+fn load(explicit: Option<&std::path::Path>) -> Result<config::ShimConfig, String> {
+    match explicit {
+        Some(path) => config::load_from(path).map_err(|e| format!("{}: {e}", path.display())),
+        None => connection::load_selected(),
+    }
+}
+
+fn report(result: Result<(), String>) -> ExitCode {
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
+            sfo_log::error!(
+                target: "skv_shim",
+                "event=command result=failure error={error}"
+            );
             let _ = writeln!(io::stderr().lock(), "{}: {error}", env!("CARGO_PKG_NAME"));
             ExitCode::FAILURE
         }
@@ -156,93 +172,138 @@ fn shutdown() -> io::Result<impl Future<Output = ()>> {
     })
 }
 
-fn run(explicit: Option<PathBuf>) -> ExitCode {
-    let path = match config::resolve_path(explicit.as_deref()) {
-        Ok(path) => path,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "{}: {error}", env!("CARGO_PKG_NAME"));
-            return ExitCode::FAILURE;
-        }
-    };
-    let config = match config::load_from(&path) {
-        Ok(config) => config,
-        Err(error) => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "{}: {}: {error}",
-                env!("CARGO_PKG_NAME"),
-                path.display()
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    let client = match client::AgentClient::new(&config) {
-        Ok(client) => Arc::new(client),
-        Err(_) => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "{}: could not initialize HTTP client",
-                env!("CARGO_PKG_NAME")
-            );
-            return ExitCode::FAILURE;
-        }
-    };
-    let runtime = match tokio::runtime::Builder::new_multi_thread()
+fn runtime() -> Result<tokio::runtime::Runtime, String> {
+    tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-    {
-        Ok(runtime) => runtime,
-        Err(_) => {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "{}: could not initialize runtime",
-                env!("CARGO_PKG_NAME")
-            );
-            return ExitCode::FAILURE;
+        .map_err(|_| "could not initialize runtime".to_owned())
+}
+
+fn run(explicit: Option<PathBuf>) -> ExitCode {
+    let _ = logging::init();
+    report(runtime().and_then(|runtime| runtime.block_on(serve(explicit))))
+}
+
+async fn serve(explicit: Option<PathBuf>) -> Result<(), String> {
+    #[cfg(unix)]
+    let shutdown = shutdown().map_err(|error| error.to_string())?;
+    #[cfg(windows)]
+    let shutdown = async {
+        // A detached process has no console. It still receives the private
+        // stop event from connect.
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
         }
     };
-    let result = runtime.block_on(async move {
-        #[cfg(unix)]
-        let shutdown = shutdown().map_err(|error| error.to_string())?;
-        #[cfg(windows)]
-        let shutdown = tokio::signal::ctrl_c();
-        tokio::pin!(shutdown);
-        let bound = match endpoint::bind(&config) {
-            Ok(bound) => bound,
-            Err(error) => return Err(error.to_string()),
-        };
-        let description = bound.description();
-        eprintln!("{}: listening on {description}", env!("CARGO_PKG_NAME"));
-        eprintln!(
-            "{}: {}",
-            env!("CARGO_PKG_NAME"),
-            endpoint::setup_hint(&description)
-        );
-        loop {
-            tokio::select! {
-                _ = &mut shutdown => return Ok(()),
-                accepted = bound.accept() => {
-                    match accepted {
-                        Ok(stream) => {
-                            let client = client.clone();
-                            tokio::spawn(async move {
-                                let _ = agent::handle_connection(stream, client).await;
-                            });
-                        }
-                        Err(error) => {
-                            eprintln!("{}: {error}", env!("CARGO_PKG_NAME"));
-                            tokio::time::sleep(Duration::from_millis(50)).await;
-                        }
+
+    tokio::select! {
+        _ = shutdown => Ok(()),
+        result = run_agent(explicit) => result,
+    }
+}
+
+async fn run_agent(explicit: Option<PathBuf>) -> Result<(), String> {
+    if explicit.is_some() {
+        return listen(explicit.as_deref(), None).await;
+    }
+    let instance = {
+        // An unset home cannot be repaired by a file change. An inaccessible
+        // directory can, and must not cause the login process to disappear.
+        config::default_config_path().map_err(|e| e.to_string())?;
+        let mut warned = false;
+        let dir = loop {
+            match connection::directory() {
+                Ok(path) => break path,
+                Err(_) => {
+                    if !warned {
+                        sfo_log::warn!(
+                            target: "skv_shim",
+                            "event=startup result=waiting reason=unsafe_configuration_directory"
+                        );
+                        eprintln!("skv-shim: waiting for a safe configuration directory");
+                        warned = true;
                     }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }
+        };
+        instance::Instance::acquire(&dir)?
+    };
+    tokio::select! {
+        _ = instance.stopped() => Ok(()),
+        result = listen(None, Some(&instance)) => result,
+    }
+}
+
+async fn listen(
+    explicit: Option<&std::path::Path>,
+    managed: Option<&instance::Instance>,
+) -> Result<(), String> {
+    let mut warned = false;
+    let config = loop {
+        match load(explicit).and_then(|config| {
+            endpoint::name(&config).map_err(|e| e.to_string())?;
+            Ok(config)
+        }) {
+            Ok(config) => break config,
+            Err(error) if explicit.is_some() => return Err(error),
+            Err(_) => {
+                if !warned {
+                    sfo_log::warn!(
+                        target: "skv_shim",
+                        "event=startup result=waiting reason=invalid_configuration"
+                    );
+                    eprintln!("skv-shim: waiting for valid configuration; use skv-shim connect --help");
+                    warned = true;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
         }
-    });
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            let _ = writeln!(io::stderr().lock(), "{}: {error}", env!("CARGO_PKG_NAME"));
-            ExitCode::FAILURE
+    };
+
+    let client = Arc::new(
+        client::AgentClient::new(&config)
+            .map_err(|_| "could not initialize HTTP client".to_owned())?,
+    );
+    let bound = endpoint::bind(&config).map_err(|error| {
+        sfo_log::error!(
+            target: "skv_shim",
+            "event=startup result=failure error={error}"
+        );
+        error.to_string()
+    })?;
+    let description = bound.description();
+    if let Some(instance) = managed {
+        instance.ready(&connect::fingerprint(&config)?)?;
+    }
+    drop(config);
+    sfo_log::info!(
+        target: "skv_shim",
+        "event=agent result=listening endpoint={description}"
+    );
+    eprintln!("skv-shim: listening on {description}");
+    eprintln!("skv-shim: {}", endpoint::setup_hint(&description));
+    loop {
+        match bound.accept().await {
+            Ok(stream) => {
+                let client = client.clone();
+                tokio::spawn(async move {
+                    if let Err(error) = agent::handle_connection(stream, client).await {
+                        sfo_log::warn!(
+                            target: "skv_shim",
+                            "event=connection result=failure error={error}"
+                        );
+                    }
+                });
+            }
+            Err(error) => {
+                sfo_log::warn!(
+                    target: "skv_shim",
+                    "event=agent result=accept_failed error={error}"
+                );
+                eprintln!("skv-shim: {error}");
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
         }
     }
 }

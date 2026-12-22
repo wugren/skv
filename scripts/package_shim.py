@@ -94,11 +94,13 @@ def macos(stage, version):
     subprocess.run(["plutil", "-lint", plist], check=True)
     agent = root / "Library/LaunchAgents" / plist.name
     install_file(plist, agent, 0o644)
+    scripts = stage / "scripts"
+    install_file(ASSETS / "macos/postinstall", scripts / "postinstall", 0o755)
     package = stage / f"skv-shim-{version}.pkg"
     subprocess.run(
         [
             "pkgbuild", "--root", root, "--identifier", identifier, "--version", version,
-            "--install-location", "/", "--ownership", "recommended", package,
+            "--install-location", "/", "--ownership", "recommended", "--scripts", scripts, package,
         ],
         check=True,
     )
@@ -123,6 +125,7 @@ def ubuntu(stage, version):
 
     control = root / "DEBIAN/control"
     control.parent.mkdir()
+    install_file(ASSETS / "ubuntu/postinst", control.parent / "postinst", 0o755)
     control.write_text(
         "Package: skv-shim\n"
         f"Version: {version}\n"

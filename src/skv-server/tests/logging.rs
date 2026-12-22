@@ -291,3 +291,131 @@ async fn fix025_nearest_rank() {
         assert_eq!(store.p99_duration_ms(0, 10).await.unwrap(), Some(rank), "n={n}");
     }
 }
+
+
+#[tokio::test]
+async fn t007_vault_reason_codes_optional_mode_and_legacy_rejection() {
+    assert_eq!(ReasonCode::parse("vault_locked").unwrap().code(), "vault_locked");
+    assert_eq!(ReasonCode::parse("vault_uninitialized").unwrap().code(), "vault_uninitialized");
+    assert_eq!(ReasonCode::parse("key_unavailable"), Err(LogError::Storage));
+
+    let (_dir, pool, store) = fixture().await;
+    let source: std::net::IpAddr = std::net::Ipv4Addr::LOCALHOST.into();
+    let keys_failure = LogEntry {
+        occurred_at_ms: 10,
+        event_kind: EventKind::SignRequest,
+        outcome: Outcome::Error,
+        client_id: Some(CLIENT),
+        source_ip: Some(source),
+        key_id: None,
+        duration_ms: Some(5),
+        reason_code: Some(ReasonCode::VaultLocked),
+        signing_mode: None,
+    };
+    store.add_log(keys_failure).await.unwrap();
+    let unbound_failure = LogEntry {
+        occurred_at_ms: 20,
+        reason_code: Some(ReasonCode::VaultUninitialized),
+        signing_mode: Some(SigningMode::Unbound),
+        ..keys_failure
+    };
+    store.add_log(unbound_failure).await.unwrap();
+
+    let locked_rows = store
+        .query_sign_logs(SignQuery {
+            filter: filter(0, 100),
+            source_ip: Some(source),
+            reason_code: Some(ReasonCode::VaultLocked),
+            limit: 10,
+            before: None,
+        })
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(locked_rows.len(), 1);
+    assert_eq!(locked_rows[0].1.reason_code, Some(ReasonCode::VaultLocked));
+    assert_eq!(locked_rows[0].1.signing_mode, None);
+    let uninit_rows = store
+        .query_sign_logs(SignQuery {
+            filter: filter(0, 100),
+            source_ip: Some(source),
+            reason_code: Some(ReasonCode::VaultUninitialized),
+            limit: 10,
+            before: None,
+        })
+        .await
+        .unwrap()
+        .0;
+    assert_eq!(uninit_rows.len(), 1);
+    assert_eq!(uninit_rows[0].1.signing_mode, Some(SigningMode::Unbound));
+
+    let mut csv = Vec::new();
+    store.export_csv(filter(0, 100), &mut csv).await.unwrap();
+    let csv = String::from_utf8(csv).unwrap();
+    assert!(csv.lines().any(|line| line.ends_with(",vault_locked,")));
+    assert!(csv.lines().any(|line| line.ends_with(",vault_uninitialized,unbound")));
+    assert!(!csv.contains("key_unavailable"));
+
+    let old_insert = sqlx::query(
+        "INSERT INTO skv_diagnostic_log_v1
+         (occurred_at_ms, event_kind, outcome, reason_code, signing_mode)
+         VALUES (1, 'sign_request', 'error', 'key_unavailable', 'bound')",
+    )
+    .execute(&pool)
+    .await;
+    assert!(old_insert.is_err());
+
+    let invalid_runtime = LogEntry {
+        occurred_at_ms: 30,
+        event_kind: EventKind::Runtime,
+        signing_mode: Some(SigningMode::Bound),
+        ..keys_failure
+    };
+    assert_eq!(store.add_log(invalid_runtime).await, Err(LogError::InvalidInput));
+
+    let legacy_dir = tempfile::tempdir().unwrap();
+    let legacy_pool = connect(&legacy_dir.path().join("legacy.db")).await;
+    sqlx::query(
+        "CREATE TABLE skv_diagnostic_log_v1 (
+            log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            occurred_at_ms INTEGER NOT NULL CHECK (occurred_at_ms >= 0),
+            event_kind TEXT NOT NULL CHECK (event_kind IN ('sign_request', 'runtime')),
+            outcome TEXT NOT NULL CHECK (outcome IN ('success', 'denied', 'error')),
+            client_id BLOB CHECK (client_id IS NULL OR length(client_id) = 16),
+            key_id BLOB CHECK (key_id IS NULL OR length(key_id) = 16),
+            duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
+            reason_code TEXT CHECK (reason_code IN ('access_denied', 'key_unavailable', 'service_failure')),
+            source_ip TEXT CHECK (source_ip IS NULL OR event_kind = 'sign_request'),
+            signing_mode TEXT CHECK (signing_mode IS NULL OR signing_mode IN ('bound', 'unbound')),
+            CHECK ((outcome = 'success' AND reason_code IS NULL)
+                OR (outcome <> 'success' AND reason_code IS NOT NULL)),
+            CHECK ((event_kind = 'sign_request' AND signing_mode IS NOT NULL)
+                OR (event_kind = 'runtime' AND signing_mode IS NULL))
+        ) STRICT",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO skv_diagnostic_log_v1
+         (occurred_at_ms, event_kind, outcome, reason_code, source_ip, signing_mode)
+         VALUES (1, 'sign_request', 'error', 'key_unavailable', '127.0.0.1', 'bound')",
+    )
+    .execute(&legacy_pool)
+    .await
+    .unwrap();
+    assert_eq!(initialize_schema(&legacy_pool).await, Err(LogError::Storage));
+    let schema: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'skv_diagnostic_log_v1'",
+    )
+    .fetch_one(&legacy_pool)
+    .await
+    .unwrap();
+    assert!(schema.contains("'key_unavailable'"));
+    assert!(!schema.contains("'vault_locked'"));
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM skv_diagnostic_log_v1")
+        .fetch_one(&legacy_pool)
+        .await
+        .unwrap();
+    assert_eq!(count, 1);
+}

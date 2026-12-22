@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "did": "did:bns:skv-agent.wugren",
+  "name": "skv-agent",
+  "version": "0.1.0",
+  "owner": "did:bns:wugren",
+  "author": "did:bns:wugren",
+  "show_name": "skv-agent",
+  "categories": ["dapp"],
+  "permissions": [],
+  "selector_type": "single",
+  "service_config_tips": {
+    "service_endpoints": {
+      "www": {
+        "protocol": "http",
+        "inner_port": 8080,
+        "required": true,
+        "expose": {
+          "route": {"type": "web"},
+          "scope": "",
+          "allow_guest": true
+        }
+      }
+    }
+  }
+}

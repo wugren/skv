@@ -55,7 +55,8 @@ codes!(Outcome { Success => "success", Denied => "denied", Error => "error" });
 codes!(SigningMode { Bound => "bound", Unbound => "unbound" });
 codes!(ReasonCode {
     AccessDenied => "access_denied",
-    KeyUnavailable => "key_unavailable",
+    VaultLocked => "vault_locked",
+    VaultUninitialized => "vault_uninitialized",
     ServiceFailure => "service_failure",
 });
 
@@ -85,7 +86,8 @@ pub(crate) fn id_hex(bytes: [u8; 16]) -> String {
 impl LogEntry {
     fn validate(self) -> Result<()> {
         let signing_mode_valid = match self.event_kind {
-            EventKind::SignRequest => self.signing_mode.is_some(),
+            // Key-listing failures use SignRequest without a bound/unbound mode.
+            EventKind::SignRequest => true,
             EventKind::Runtime => self.signing_mode.is_none(),
         };
         if self.occurred_at_ms < 0
@@ -266,34 +268,34 @@ pub(crate) async fn initialize_schema(pool: &SqlitePool) -> Result<()> {
             client_id BLOB CHECK (client_id IS NULL OR length(client_id) = 16),
             key_id BLOB CHECK (key_id IS NULL OR length(key_id) = 16),
             duration_ms INTEGER CHECK (duration_ms IS NULL OR duration_ms >= 0),
-            reason_code TEXT CHECK (reason_code IN ('access_denied', 'key_unavailable', 'service_failure')),
+            reason_code TEXT CHECK (reason_code IN ('access_denied', 'vault_locked', 'vault_uninitialized', 'service_failure')),
             source_ip TEXT CHECK (source_ip IS NULL OR event_kind = 'sign_request'),
             signing_mode TEXT CHECK (signing_mode IS NULL OR signing_mode IN ('bound', 'unbound')),
             CHECK ((outcome = 'success' AND reason_code IS NULL)
                 OR (outcome <> 'success' AND reason_code IS NOT NULL)),
-            CHECK ((event_kind = 'sign_request' AND signing_mode IS NOT NULL)
-                OR (event_kind = 'runtime' AND signing_mode IS NULL))
+            CHECK (event_kind = 'sign_request' OR signing_mode IS NULL)
         ) STRICT",
     )
     .execute(&mut *tx)
     .await?;
-    let has_source_ip: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('skv_diagnostic_log_v1') WHERE name = 'source_ip')",
+    let schema_sql: String = sqlx::query_scalar(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'skv_diagnostic_log_v1'",
     )
     .fetch_one(&mut *tx)
     .await?;
-    if !has_source_ip {
-        sqlx::query(
-            "ALTER TABLE skv_diagnostic_log_v1 ADD COLUMN source_ip TEXT
-             CHECK (source_ip IS NULL OR event_kind = 'sign_request')",
-        )
-        .execute(&mut *tx)
-        .await?;
+    let compatible = [
+        "'access_denied', 'vault_locked', 'vault_uninitialized', 'service_failure'",
+        "event_kind = 'sign_request' OR signing_mode IS NULL",
+    ]
+    .iter()
+    .all(|marker| schema_sql.contains(marker));
+    if !compatible {
+        // Old diagnostic tables are incompatible and are not migrated or rewritten.
+        return Err(LogError::Storage);
     }
     sqlx::query("CREATE INDEX IF NOT EXISTS skv_diagnostic_log_v1_order ON skv_diagnostic_log_v1 (occurred_at_ms DESC, log_id DESC)")
         .execute(&mut *tx)
         .await?;
-    // Fail on an incompatible table missing expected columns without rewriting it.
     sqlx::query(&format!("SELECT {COLUMNS},source_ip FROM {TABLE} LIMIT 0"))
         .execute(&mut *tx)
         .await?;

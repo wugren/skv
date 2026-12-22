@@ -26,9 +26,9 @@ transferKey = async (op, body, modal, bytes) => {
 `;
 
 async function run() {
-  const browser = await chromium.launch();
+  const browser = await chromium.launch({executablePath: process.env.SKV_CHROME});
   try {
-    const page = await browser.newPage();
+    const page = await browser.newPage({locale: 'zh-CN'});
     page.setDefaultTimeout(6000);
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -53,7 +53,7 @@ async function run() {
           import {keys} from './keys.js';
           keys(document.querySelector('main'), new URLSearchParams());
         </script></body></html>`});
-      if (['/ui.js','/keys.js','/console.css'].includes(path)) {
+      if (['/i18n.js','/ui.js','/keys.js','/console.css'].includes(path)) {
         const code = fs.readFileSync('src/skv-server/console' + path, 'utf8');
         return route.fulfill({contentType:(path.endsWith('.css') ? 'text/css' : 'application/javascript') + '; charset=utf-8',
           body:code + (path === '/ui.js' ? fixture : '')});
