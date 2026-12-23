@@ -6,7 +6,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [[ -n ${SKV_DOCKER_ENV:-} ]]; then
     source "$SKV_DOCKER_ENV"
 fi
-image=ghcr.io/wugren/skv-agent:0.1.0
+image=ghcr.io/wugren/skv-server:0.1.0
 package=${SKV_PIKG:-.harness/artifacts/062/skv-agent-0.1.0-skvtest.pikg}
 test -s "$package"
 digest=$(docker image inspect --format '{{.Id}}' "$image")

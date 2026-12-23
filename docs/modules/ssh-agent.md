@@ -24,7 +24,7 @@ Rust 目标由 rustup 安装到当前工具链。Windows x64 使用上游发布�
 正式版本发布成功后，在 Linux amd64 上从 GHCR 拉取镜像。私有包需先用有读取权限的账号登录 `ghcr.io`。以下以 `v0.1.0` 为例，两种部署方式都可以使用该镜像。
 
 ```sh
-image=ghcr.io/wugren/skv-agent:0.1.0
+image=ghcr.io/wugren/skv-server:0.1.0
 docker pull "$image"
 docker run --rm "$image" --version
 docker image inspect --format '{{.Id}}' "$image"
@@ -271,11 +271,11 @@ Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置
 
 推送任意名称的 Git 标签（包括含 `/` 的名称）会触发 [Build tag artifacts](../../.github/workflows/build.yml)。工作流检出事件提交，分支推送、PR 和删除标签不构建。[GitHub 对 push 事件的限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)包括一次推送超过三个标签时不生成标签事件。建议一次推送一个标签。
 
-在 `wugren/skv-agent` 推送 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，服务端校验和归档成功后，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-agent:0.1.0`。其他标签只生成归档。工作流不推送 `latest`，也不创建 GitHub Release。
+在 `wugren/skv-agent` 推送 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，服务端校验和归档成功后，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-server:0.1.0`。三平台客户端安装包构建完成后，`release` 任务下载同一次运行的三个 `skv-shim-*` Artifacts，为该标签创建 GitHub Release 并上传 Windows、macOS、Ubuntu 三个安装包附件；只有该任务获得 `contents: write`，服务端发布或任一平台构建失败时不创建 Release。其他标签只生成归档与 Actions Artifacts，不创建 GitHub Release。工作流不推送 `latest`。
 
-发版前同步更新 `dapp_meta/app.json` 的版本和 `dapp_meta/pikg.json` 的镜像标签、包文件名。重跑同一版本可能覆盖镜像标签，请为新版本使用新标签。需要回退时使用保留的旧版本镜像或 SHA 归档和匹配的配置及数据备份。
+发版前同步更新 `dapp_meta/app.json` 的版本和 `dapp_meta/pikg.json` 的镜像标签、包文件名。重跑同一版本可能覆盖镜像标签和 Release 附件，请为新版本使用新标签。需要回退时使用保留的旧版本镜像或 SHA 归档和匹配的配置及数据备份。
 
-在 GitHub Actions 对应运行的 Artifacts 中分别下载并解压。保留期按仓库设置。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本，同版本打不同标签不会改变安装版本。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
+正式版本标签的客户端安装包可从对应 GitHub Release 下载；也可以在同一次 GitHub Actions 运行的 Artifacts 中分别下载并解压。Artifacts 保留期按仓库设置。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本，同版本打不同标签不会改变安装版本。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
 
 | Artifact | 解压后文件 | 目标 |
 |---|---|---|

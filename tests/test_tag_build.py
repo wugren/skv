@@ -59,7 +59,7 @@ class Unit(unittest.TestCase):
         subprocess.run(["actionlint", WORKFLOW], check=True)
         # The recursive glob matches both v1 and releases/v1. Only push tags are selected.
         self.assertEqual(self.workflow["on"], {"push": {"tags": ["**"]}})
-        self.assertEqual(set(self.jobs), {"server", "shim", "publish"})
+        self.assertEqual(set(self.jobs), {"server", "shim", "publish", "release"})
         for name in ["server", "shim"]:
             job = self.jobs[name]
             self.assertEqual(job["if"], "github.event.deleted == false")
@@ -71,7 +71,7 @@ class Unit(unittest.TestCase):
         for name, job in self.jobs.items():
             self.assertFalse(job.get("continue-on-error"))
             self.assertFalse(any(step.get("continue-on-error") for step in job["steps"]))
-            if name == "publish":
+            if name in {"publish", "release"}:
                 continue
             *build, upload = job["steps"]
             self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
@@ -281,7 +281,7 @@ class Unit(unittest.TestCase):
 
 
 class Release(unittest.TestCase):
-    registry = "ghcr.io/wugren/skv-agent"
+    registry = "ghcr.io/wugren/skv-server"
     sha = "ab" * 20
     archive = "skv-server-linux-amd64.tar.gz"
 
@@ -289,6 +289,7 @@ class Release(unittest.TestCase):
         self.workflow = yaml.safe_load(WORKFLOW.read_text())
         self.server = self.workflow["jobs"]["server"]
         self.publish = self.workflow["jobs"]["publish"]
+        self.release = self.workflow["jobs"]["release"]
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.stage = Path(temp.name)
@@ -307,6 +308,16 @@ if [[ $1 == image ]]; then
 fi
 """)
         self.stub("python3", '[[ $* == "scripts/package.py --buckyos-web" ]]')
+        self.stub("gh", r"""
+echo "$*" >> "$LOG"
+[[ ${GH_TOKEN:-} == fixture-token ]] || exit 1
+[[ ${GH_REPO:-} == wugren/skv-agent ]] || exit 1
+if [[ $1 == release && $2 == view ]]; then
+    if [[ ${RELEASE_EXISTS:-0} == 1 ]]; then echo release; exit 0; fi
+    exit 1
+fi
+if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
+""")
         (self.stage / "gzip").symlink_to("/usr/bin/gzip")
 
     def stub(self, name, body):
@@ -366,6 +377,7 @@ fi
                          {"type": "docker-image", "image": f"{self.registry}:{app['version']}"})
 
     def test_release_boundary(self):
+        self.assertEqual(set(self.workflow["jobs"]), {"server", "publish", "shim", "release"})
         for tag in ["daily", "releases/v1.2.3", "1.2.3", "v1.2", "v1.2.3-rc1",
                     "v01.2.3", "v1.02.3", "v1.2.03", "v1x2x3", "v1.2.3+build"]:
             with self.subTest(tag=tag):
@@ -378,6 +390,20 @@ fi
         for name in ["server", "shim"]:
             self.assertNotIn("permissions", self.workflow["jobs"][name])
         self.assertEqual(self.publish["permissions"], {"packages": "write"})
+        self.assertEqual(self.release["permissions"], {"contents": "write"})
+        self.assertEqual(self.release["needs"], ["server", "publish", "shim"])
+        self.assertEqual(self.release["if"], "github.repository == 'wugren/skv-agent' && "
+                         "needs.server.outputs.version != ''")
+        self.assertNotIn("env", self.release)
+        self.assertNotIn("continue-on-error", self.release)
+        self.assertFalse(any(step.get("continue-on-error") for step in self.release["steps"]))
+        download, publish_step = self.release["steps"]
+        self.assertRegex(download["uses"], r"^actions/download-artifact@[0-9a-f]{40}$")
+        self.assertEqual(download["with"], {"pattern": "skv-shim-*", "path": "dist",
+                                            "merge-multiple": True})
+        self.assertEqual(publish_step["env"], {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}",
+                                               "GH_REPO": "${{ github.repository }}",
+                                               "VERSION": "${{ needs.server.outputs.version }}"})
         download, tag, push = self.publish["steps"]
         self.assertNotIn("if", download)
         self.assertNotIn("GHCR_TOKEN", self.publish["env"])
@@ -461,6 +487,94 @@ esac
         for name in ["app.json", "pikg.json"]:
             self.assertEqual((self.stage / "dapp_meta" / name).read_bytes(),
                              (ROOT / "dapp_meta" / name).read_bytes())
+
+    def installers(self, version="0.1.0"):
+        dist = self.stage / "dist"
+        dist.mkdir(exist_ok=True)
+        names = [f"skv-shim_{version}_amd64_Setup.exe", f"skv-shim-{version}.pkg",
+                 f"skv-shim_{version}_amd64.deb"]
+        for name in names:
+            (dist / name).touch()
+        return [f"dist/{name}" for name in names]
+
+    def publish_release(self, version="0.1.0", *, exists=False, fail="", repo="wugren/skv-agent",
+                        check=True):
+        _, publish_step = self.release["steps"]
+        self.assertEqual(publish_step["shell"], "bash")
+        self.assertNotIn("if", publish_step)
+        result = subprocess.run(
+            ["/bin/bash", "-eo", "pipefail", "-c", publish_step["run"]],
+            cwd=self.stage,
+            env={**self.env, "VERSION": version, "GH_TOKEN": "fixture-token", "GH_REPO": repo,
+                 "RELEASE_EXISTS": "1" if exists else "0", "GH_FAIL": fail},
+            text=True, capture_output=True,
+        )
+        if check:
+            self.assertEqual(result.returncode, 0, result.stderr)
+        return result
+
+    def test_client_release(self):
+        assets = self.installers()
+        for exists in [False, True]:
+            with self.subTest(exists=exists):
+                self.log.write_text("")
+                self.publish_release("0.1.0", exists=exists)
+                expected = ["release view v0.1.0"]
+                if not exists:
+                    expected.append("release create v0.1.0 --title v0.1.0 --notes "
+                                    "Client installers for skv-server 0.1.0")
+                expected.append("release upload v0.1.0 --clobber " + " ".join(assets))
+                self.assertEqual(self.log.read_text().splitlines(), expected)
+
+    def test_client_release_failures(self):
+        assets = self.installers()
+        for missing in [assets[0], assets[1], assets[2]]:
+            with self.subTest(missing=missing):
+                Path(self.stage / missing).unlink()
+                self.log.write_text("")
+                result = self.publish_release(check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(self.log.read_text(), "")
+                Path(self.stage / missing).touch()
+        duplicate = self.stage / "dist" / "skv-shim-0.1.0-second.pkg"
+        duplicate.touch()
+        try:
+            self.log.write_text("")
+            result = self.publish_release(check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(self.log.read_text(), "")
+        finally:
+            duplicate.unlink()
+        self.log.write_text("")
+        result = self.publish_release(repo="", fail="", exists=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        for fail, exists, commands in [
+            ("release create", False, ["release view", "release create"]),
+            ("release upload", True, ["release view", "release upload"]),
+        ]:
+            with self.subTest(fail=fail):
+                self.log.write_text("")
+                result = self.publish_release(exists=exists, fail=fail, check=False)
+                self.assertEqual(result.returncode, 23)
+                logged = self.log.read_text().splitlines()
+                self.assertEqual([line.split()[0] + " " + line.split()[1] for line in logged],
+                                 commands)
+
+    def test_image_name_and_docs(self):
+        app = json.loads((ROOT / "dapp_meta/app.json").read_text())
+        meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
+        image = f"{self.registry}:{app['version']}"
+        self.assertEqual(meta["sub_pkgs"]["amd64_docker_image"]["source"],
+                         {"type": "docker-image", "image": image})
+        for relative in [".github/workflows/build.yml", "dapp_meta/pikg.json",
+                         "docs/modules/ssh-agent.md", "tests/buckyos_container.sh"]:
+            self.assertNotIn("ghcr.io/wugren/skv-agent", (ROOT / relative).read_text())
+        docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
+        self.assertIn(f"image={image}", docs)
+        self.assertIn(f"image={image}", (ROOT / "tests/buckyos_container.sh").read_text())
+        for text in ["GitHub Release", "`release` 任务", "contents: write",
+                     "三个安装包附件", "不创建 GitHub Release"]:
+            self.assertIn(text, docs)
 
     def test_release_failures(self):
         for failure in ["login", "push"]:
