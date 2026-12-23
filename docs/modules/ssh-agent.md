@@ -284,6 +284,32 @@ Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置
 | `skv-shim-macos-universal` | `skv-shim-VERSION.pkg` | macOS Intel 和 Apple Silicon |
 | `skv-shim-ubuntu-amd64` | `skv-shim_VERSION_amd64.deb` | Ubuntu amd64，使用 musl |
 
+#### 命令行安装
+
+`install.sh`（macOS 与 Ubuntu 共用）与 `install.ps1`（Windows）保存在仓库源码路径，直接从源码路径获取并执行。用最新正式版本的一行命令安装对应平台的 `skv-shim`：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh
+```
+
+```powershell
+irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1 | iex
+```
+
+默认解析 GitHub 最新正式 Release 版本。需要安装指定版本时使用命令行参数，不读取环境变量：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh -s -- --version 0.1.0
+```
+
+```powershell
+iex "& { $(irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1) } -Version 0.1.0"
+```
+
+`install.sh` 按 `uname` 选择安装方式：macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并以 `sudo installer -pkg <file> -target /` 安装；Linux（x86_64，带 `apt-get`）下载 `skv-shim_VERSION_amd64.deb` 并以 `sudo apt-get install -y <file>` 安装。`install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后以管理员权限静默安装。版本参数必须符合 `主.次.补丁`（各段无多余前导零）；非法参数、平台或架构不支持、缺少必要系统工具、下载失败或安装失败时脚本非零退出并清理临时文件。
+
+安装脚本只负责安装，不配置服务器地址或授权 key，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。安装时需要输入管理员授权；安装包未签名，系统可能提示或限制安装。安装后重新登录，在新终端执行 `skv-shim --version` 检查命令是否可用，再执行 `skv-shim connect --server-url https://skv.example.invalid --auth-key-stdin` 完成配置并启动。
+
 #### 在 Linux 上运行镜像
 
 见[同一个镜像的两种部署方式](#同一个镜像的两种部署方式)。升级独立实例时请同步修改端口映射和配置参数。BuckyOS 使用同一份镜像封装 PIKG。

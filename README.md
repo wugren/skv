@@ -1,0 +1,101 @@
+# skv-agent
+
+远程签名 SSH Agent。`skv-server` 是服务端，提供管理台、密钥库与远程签名接口；`skv-shim` 是本地 OpenSSH Agent 客户端，把 SSH 登录签名请求转发到 `skv-server`。
+
+完整配置、安全边界、卸载与故障说明见 [模块文档](docs/modules/ssh-agent.md)。
+
+## 服务端安装
+
+服务端以 Docker 镜像发布，正式版本从 GHCR 拉取 `ghcr.io/wugren/skv-server:<version>`（以下以 `0.1.0` 为例）。私有包需先使用有读取权限的账号登录 `ghcr.io`。
+
+```sh
+image=ghcr.io/wugren/skv-server:0.1.0
+docker pull "$image"
+docker run --rm "$image" --version
+```
+
+独立部署时，将 `SKV_DATA` 设为宿主机上的私有目录绝对路径，并准备配置文件：
+
+```sh
+export SKV_DATA="$HOME/skv-server"
+mkdir -p "$SKV_DATA"
+cp src/skv-server/config.example.yaml "$SKV_DATA/config.yaml"
+```
+
+按 [配置示例](src/skv-server/config.example.yaml) 修改 `$SKV_DATA/config.yaml` 中的管理员账号和密码。镜像以非 root 用户 `10001:10001` 运行，需确保该用户可读写 `SKV_DATA` 目录。只向宿主机回环地址发布端口，跨机访问请在前面部署 HTTPS 网关；禁止使用主机网络。
+
+```sh
+docker run --rm -p 127.0.0.1:8080:8080 \
+  --mount "type=bind,src=$SKV_DATA,dst=/var/lib/skv-server" \
+  "ghcr.io/wugren/skv-server:0.1.0" --config /var/lib/skv-server/config.yaml
+```
+
+启动后访问 `http://127.0.0.1:8080/` 登录管理台，签发客户端凭据并解锁密钥库。
+
+BuckyOS 部署使用同一镜像封装 PIKG，在仓库根目录执行（需 Python 3、Node.js 24 和 npm）：
+
+```sh
+python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
+```
+
+部署步骤、App 权限、网关与持久目录要求见[同一个镜像的两种部署方式](docs/modules/ssh-agent.md#同一个镜像的两种部署方式)。
+
+## 客户端安装
+
+`skv-shim` 安装包发布在 [GitHub Releases](https://github.com/wugren/skv-agent/releases)，安装脚本位于仓库 `packaging/` 源码路径。正式版本提供 Windows x64、macOS（Intel/Apple Silicon）与 Ubuntu amd64 安装包。
+
+安装脚本默认安装 GitHub 最新正式 Release 版本，也可用命令行参数指定版本（不读取环境变量）。脚本只负责安装，不配置服务器地址或授权 key；安装时需要管理员授权，安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
+
+### macOS 与 Ubuntu
+
+macOS 与 Ubuntu 共用 `install.sh`：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh
+```
+
+安装指定版本：
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh -s -- --version 0.1.0
+```
+
+`install.sh` 在 macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并用 `sudo installer` 安装；在 Ubuntu/Linux（x86_64）下载 `skv-shim_VERSION_amd64.deb` 并用 `sudo apt-get install` 安装。
+
+### Windows
+
+在 PowerShell 中执行：
+
+```powershell
+irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1 | iex
+```
+
+安装指定版本：
+
+```powershell
+iex "& { $(irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1) } -Version 0.1.0"
+```
+
+`install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后请求管理员权限静默安装。
+
+### 安装后接入
+
+重新登录并打开新终端，确认 `skv-shim` 命令可用：
+
+```sh
+skv-shim --version
+```
+
+使用管理台签发的客户端授权 key 连接服务器并启动后台 Agent：
+
+```sh
+skv-shim connect --server-url https://skv.example.invalid --auth-key-stdin
+```
+
+为需要远程签名的 SSH 主机写入托管配置：
+
+```sh
+skv-shim add <host>
+```
+
+也可以直接从 GitHub Release 手工下载对应平台安装包，按 [安装与登录自启](docs/modules/ssh-agent.md#安装与登录自启) 手动安装。`skv-shim` 的配置示例见 [config.example.yaml](src/skv-shim/config.example.yaml)。
