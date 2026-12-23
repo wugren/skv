@@ -1,6 +1,6 @@
 use super::{
-    AlarmId, AlarmManagerError, AlarmMessage, AlarmSendError, AlarmService, AlarmState,
-    AlarmTargets, identifier, valid_name,
+    AlarmManagerError, AlarmMessage, AlarmSendError, AlarmService, AlarmState, AlarmTargets,
+    ChannelName, identifier,
 };
 use futures_util::{StreamExt, stream};
 use sqlx::{Row, SqlitePool};
@@ -23,12 +23,11 @@ const ATTEMPT_TIMEOUT: Duration = Duration::from_secs(6);
 const RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub(crate) type AlarmLoader =
-    fn(AlarmId, String, &[u8]) -> Result<Box<dyn AlarmService>, AlarmManagerError>;
+    fn(ChannelName, &[u8]) -> Result<Box<dyn AlarmService>, AlarmManagerError>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AlarmInstanceSummary {
-    pub(crate) id: AlarmId,
-    pub(crate) name: String,
+    pub(crate) name: ChannelName,
     pub(crate) kind: &'static str,
     pub(crate) state: AlarmState,
 }
@@ -42,7 +41,7 @@ pub(crate) enum DeliveryOutcome {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct AlarmDelivery {
-    pub(crate) id: AlarmId,
+    pub(crate) name: ChannelName,
     pub(crate) outcome: DeliveryOutcome,
 }
 
@@ -65,7 +64,7 @@ impl ManagedService {
 
 struct Inner {
     pool: SqlitePool,
-    services: Mutex<HashMap<AlarmId, ManagedService>>,
+    services: Mutex<HashMap<ChannelName, ManagedService>>,
     failures: SyncMutex<VecDeque<AlarmDelivery>>,
     diagnostics: Option<SyncSender<String>>,
 }
@@ -77,7 +76,7 @@ pub(crate) struct AlarmManager {
 
 enum Mutation {
     Add(Box<dyn AlarmService>),
-    Remove(AlarmId),
+    Remove(ChannelName),
 }
 
 impl AlarmManager {
@@ -114,14 +113,41 @@ impl AlarmManager {
             .ok_or(AlarmManagerError::UnknownChannel)
     }
 
+    async fn verify_schema(pool: &SqlitePool) -> Result<(), AlarmManagerError> {
+        let rows = sqlx::query("PRAGMA table_info(skv_alarm_service_v1)")
+            .fetch_all(pool)
+            .await?;
+        let mut columns = Vec::new();
+        let mut primary = Vec::new();
+        for row in rows {
+            let name: String = row.try_get("name")?;
+            let pk: i64 = row.try_get("pk")?;
+            if pk != 0 {
+                primary.push(name.clone());
+            }
+            columns.push(name);
+        }
+        let expected = ["name", "kind", "config", "enabled"];
+        let valid = columns.len() == expected.len()
+            && expected
+                .iter()
+                .all(|column| columns.iter().any(|name| name == column))
+            && primary.len() == 1
+            && primary[0] == "name";
+        if valid {
+            Ok(())
+        } else {
+            Err(AlarmManagerError::InvalidConfig)
+        }
+    }
+
     pub(super) async fn restore(
         pool: SqlitePool,
         diagnostics: Option<SyncSender<String>>,
     ) -> Result<Self, AlarmManagerError> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS skv_alarm_service_v1 (
-                id TEXT PRIMARY KEY NOT NULL,
-                name TEXT NOT NULL,
+                name TEXT PRIMARY KEY NOT NULL,
                 kind TEXT NOT NULL,
                 config BLOB NOT NULL CHECK(length(config) BETWEEN 1 AND 16384),
                 enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
@@ -129,14 +155,15 @@ impl AlarmManager {
         )
         .execute(&pool)
         .await?;
+        Self::verify_schema(&pool).await?;
 
-        let rows = sqlx::query("SELECT id, name, kind, config, enabled FROM skv_alarm_service_v1")
-            .fetch_all(&pool)
-            .await?;
+        let rows =
+            sqlx::query("SELECT name, kind, config, enabled FROM skv_alarm_service_v1")
+                .fetch_all(&pool)
+                .await?;
         let mut services = HashMap::new();
         for row in rows {
-            let id = AlarmId::new(row.try_get::<String, _>("id")?)?;
-            let name: String = row.try_get("name")?;
+            let name = ChannelName::new(row.try_get::<String, _>("name")?)?;
             let kind: String = row.try_get("kind")?;
             let config: Vec<u8> = row.try_get("config")?;
             let state = match row.try_get::<i64, _>("enabled")? {
@@ -144,9 +171,9 @@ impl AlarmManager {
                 1 => AlarmState::Enabled,
                 _ => return Err(AlarmManagerError::InvalidConfig),
             };
-            let service = Self::decode_service(&id, &name, &kind, &config)?;
+            let service = Self::decode_service(&name, &kind, &config)?;
             if services
-                .insert(id, ManagedService::new(service, state))
+                .insert(name, ManagedService::new(service, state))
                 .is_some()
             {
                 return Err(AlarmManagerError::DuplicateId);
@@ -163,16 +190,15 @@ impl AlarmManager {
     }
 
     fn decode_service(
-        id: &AlarmId,
-        name: &str,
+        name: &ChannelName,
         kind: &str,
         config: &[u8],
     ) -> Result<Box<dyn AlarmService>, AlarmManagerError> {
-        if !valid_name(name) || config.is_empty() || config.len() > MAX_CONFIG {
+        if config.is_empty() || config.len() > MAX_CONFIG {
             return Err(AlarmManagerError::InvalidConfig);
         }
-        let service = Self::loader_for(kind)?(id.clone(), name.to_owned(), config)?;
-        if service.id() != id || service.name() != name || service.kind() != kind {
+        let service = Self::loader_for(kind)?(name.clone(), config)?;
+        if service.name() != name || service.kind() != kind {
             return Err(AlarmManagerError::InvalidConfig);
         }
         Ok(service)
@@ -189,45 +215,44 @@ impl AlarmManager {
         let services = self.inner.services.lock().await;
         let mut result: Vec<_> = services
             .iter()
-            .map(|(id, managed)| AlarmInstanceSummary {
-                id: id.clone(),
-                name: managed.service.name().into(),
+            .map(|(name, managed)| AlarmInstanceSummary {
+                name: name.clone(),
                 kind: managed.service.kind(),
                 state: managed.state,
             })
             .collect();
-        result.sort_by(|a, b| a.id.cmp(&b.id));
+        result.sort_by(|a, b| a.name.cmp(&b.name));
         result
     }
 
-    pub(crate) async fn remove(&self, id: &AlarmId) -> Result<(), AlarmManagerError> {
-        self.mutate(Mutation::Remove(id.clone())).await
+    pub(crate) async fn remove(&self, name: &ChannelName) -> Result<(), AlarmManagerError> {
+        self.mutate(Mutation::Remove(name.clone())).await
     }
 
-    pub(crate) async fn pause(&self, id: &AlarmId) -> Result<(), AlarmManagerError> {
-        self.set_state(id, AlarmState::Paused).await.map(|_| ())
+    pub(crate) async fn pause(&self, name: &ChannelName) -> Result<(), AlarmManagerError> {
+        self.set_state(name, AlarmState::Paused).await.map(|_| ())
     }
 
-    pub(crate) async fn resume(&self, id: &AlarmId) -> Result<(), AlarmManagerError> {
-        self.set_state(id, AlarmState::Enabled).await.map(|_| ())
+    pub(crate) async fn resume(&self, name: &ChannelName) -> Result<(), AlarmManagerError> {
+        self.set_state(name, AlarmState::Enabled).await.map(|_| ())
     }
 
     /// The summary and change flag describe the same serialized operation.
     pub(crate) async fn set_state(
         &self,
-        id: &AlarmId,
+        name: &ChannelName,
         state: AlarmState,
     ) -> Result<(AlarmInstanceSummary, bool), AlarmManagerError> {
         let inner = self.inner.clone();
-        let id = id.clone();
+        let name = name.clone();
         tokio::spawn(async move {
             let mut services = inner.services.lock().await;
-            let service = services.get_mut(&id).ok_or(AlarmManagerError::UnknownId)?;
+            let service = services.get_mut(&name).ok_or(AlarmManagerError::UnknownId)?;
             let changed = service.state != state;
             if changed {
-                let result = sqlx::query("UPDATE skv_alarm_service_v1 SET enabled = ? WHERE id = ?")
+                let result = sqlx::query("UPDATE skv_alarm_service_v1 SET enabled = ? WHERE name = ?")
                     .bind(i64::from(state == AlarmState::Enabled))
-                    .bind(id.as_str())
+                    .bind(name.as_str())
                     .execute(&inner.pool)
                     .await?;
                 if result.rows_affected() != 1 {
@@ -237,8 +262,7 @@ impl AlarmManager {
                 service.generation = Arc::new(());
             }
             let summary = AlarmInstanceSummary {
-                id,
-                name: service.service.name().into(),
+                name: name.clone(),
                 kind: service.service.kind(),
                 state,
             };
@@ -255,19 +279,18 @@ impl AlarmManager {
             let mut services = inner.services.lock().await;
             match mutation {
                 Mutation::Add(service) => {
-                    let id = service.id().clone();
-                    if services.contains_key(&id) {
+                    let name = service.name().clone();
+                    if services.contains_key(&name) {
                         return Err(AlarmManagerError::DuplicateId);
                     }
                     let config = service.encode_config()?;
                     // Refuse records that the same registered loader would reject on restart.
-                    Self::decode_service(&id, service.name(), service.kind(), &config)?;
+                    Self::decode_service(&name, service.kind(), &config)?;
                     let result = sqlx::query(
-                        "INSERT INTO skv_alarm_service_v1 (id, name, kind, config, enabled)
-                         VALUES (?, ?, ?, ?, 1) ON CONFLICT(id) DO NOTHING",
+                        "INSERT INTO skv_alarm_service_v1 (name, kind, config, enabled)
+                         VALUES (?, ?, ?, 1) ON CONFLICT(name) DO NOTHING",
                     )
-                    .bind(id.as_str())
-                    .bind(service.name())
+                    .bind(name.as_str())
                     .bind(service.kind())
                     .bind(config)
                     .execute(&inner.pool)
@@ -275,20 +298,20 @@ impl AlarmManager {
                     if result.rows_affected() != 1 {
                         return Err(AlarmManagerError::DuplicateId);
                     }
-                    services.insert(id, ManagedService::new(service, AlarmState::Enabled));
+                    services.insert(name, ManagedService::new(service, AlarmState::Enabled));
                 }
-                Mutation::Remove(id) => {
-                    if !services.contains_key(&id) {
+                Mutation::Remove(name) => {
+                    if !services.contains_key(&name) {
                         return Err(AlarmManagerError::UnknownId);
                     }
-                    let result = sqlx::query("DELETE FROM skv_alarm_service_v1 WHERE id = ?")
-                        .bind(id.as_str())
+                    let result = sqlx::query("DELETE FROM skv_alarm_service_v1 WHERE name = ?")
+                        .bind(name.as_str())
                         .execute(&inner.pool)
                         .await?;
                     if result.rows_affected() != 1 {
                         return Err(AlarmManagerError::Storage);
                     }
-                    services.remove(&id);
+                    services.remove(&name);
                 }
             }
             Ok(())
@@ -304,7 +327,7 @@ impl AlarmManager {
     ) -> Vec<AlarmDelivery> {
         let selected: Option<HashSet<_>> = match targets {
             AlarmTargets::AllEnabled => None,
-            AlarmTargets::Selected(ids) => Some(ids.iter().collect()),
+            AlarmTargets::Selected(names) => Some(names.iter().collect()),
         };
         let snapshot: Vec<_> = self
             .inner
@@ -312,32 +335,35 @@ impl AlarmManager {
             .lock()
             .await
             .iter()
-            .filter(|(id, managed)| {
+            .filter(|(name, managed)| {
                 managed.state == AlarmState::Enabled
-                    && selected.as_ref().is_none_or(|ids| ids.contains(*id))
+                    && selected.as_ref().is_none_or(|names| names.contains(*name))
             })
-            .map(|(id, managed)| (id.clone(), managed.clone()))
+            .map(|(name, managed)| (name.clone(), managed.clone()))
             .collect();
         let mut results: Vec<_> = stream::iter(snapshot)
-            .map(|(id, managed)| async move { self.deliver(id, managed, message).await })
+            .map(|(name, managed)| async move { self.deliver(name, managed, message).await })
             .buffer_unordered(MAX_PARALLEL_SENDS)
             .collect()
             .await;
-        results.sort_by(|a, b| a.id.cmp(&b.id));
+        results.sort_by(|a, b| a.name.cmp(&b.name));
         results
     }
 
-    pub(crate) async fn test_send(&self, id: &AlarmId) -> Result<AlarmDelivery, AlarmManagerError> {
+    pub(crate) async fn test_send(
+        &self,
+        name: &ChannelName,
+    ) -> Result<AlarmDelivery, AlarmManagerError> {
         let service = self
             .inner
             .services
             .lock()
             .await
-            .get(id)
+            .get(name)
             .cloned()
             .ok_or(AlarmManagerError::UnknownId)?;
         Ok(self
-            .deliver(id.clone(), service, &AlarmMessage::test())
+            .deliver(name.clone(), service, &AlarmMessage::test())
             .await)
     }
 
@@ -358,18 +384,18 @@ impl AlarmManager {
 
     async fn deliver(
         &self,
-        id: AlarmId,
+        name: ChannelName,
         snapshot: ManagedService,
         message: &AlarmMessage,
     ) -> AlarmDelivery {
-        let first = self.attempt(&id, &snapshot, message).await;
+        let first = self.attempt(&name, &snapshot, message).await;
         let outcome = if first == DeliveryOutcome::Failed(AlarmSendError::Transient) {
             time::sleep(RETRY_DELAY).await;
-            self.attempt(&id, &snapshot, message).await
+            self.attempt(&name, &snapshot, message).await
         } else {
             first
         };
-        let delivery = AlarmDelivery { id, outcome };
+        let delivery = AlarmDelivery { name, outcome };
         if let DeliveryOutcome::Failed(error) = outcome {
             let mut failures = self
                 .inner
@@ -383,8 +409,8 @@ impl AlarmManager {
             drop(failures);
             if let Some(sink) = &self.inner.diagnostics {
                 let _ = sink.try_send(format!(
-                    "alarm high-priority delivery-failed id={} class={error:?}",
-                    delivery.id.as_str()
+                    "alarm high-priority delivery-failed name={} class={error:?}",
+                    delivery.name.as_str()
                 ));
             } else {
                 sfo_log::error!(target: "skv_server", "High-priority alarm delivery failed: {error:?}");
@@ -395,14 +421,14 @@ impl AlarmManager {
 
     async fn attempt(
         &self,
-        id: &AlarmId,
+        name: &ChannelName,
         snapshot: &ManagedService,
         message: &AlarmMessage,
     ) -> DeliveryOutcome {
         let mut send = snapshot.service.send(message);
         let first_poll = {
             let services = self.inner.services.lock().await;
-            if !services.get(id).is_some_and(|current| {
+            if !services.get(name).is_some_and(|current| {
                 current.state == AlarmState::Enabled
                     && Arc::ptr_eq(&current.generation, &snapshot.generation)
             }) {

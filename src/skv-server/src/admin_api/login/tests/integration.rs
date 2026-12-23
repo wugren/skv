@@ -33,6 +33,7 @@ mod login_contract;
 mod client_credentials;
 #[cfg(target_os = "linux")]
 mod keys;
+mod notifications;
 mod overview;
 mod private_keys;
 mod sign_logs;
@@ -628,7 +629,7 @@ async fn t006_direct_write_deadline_and_recovery() {
     for _ in 0..pool.options().get_max_connections() {
         held.push(pool.acquire().await.unwrap());
     }
-    let listener = LoginAudit(service.storage.audit.clone());
+    let listener = LoginAudit::new(service.storage.clone());
     let start = tokio::time::Instant::now();
     timeout(
         Duration::from_secs(2),
@@ -708,15 +709,14 @@ async fn t009_concurrent_attempts() {
     }))
     .unwrap();
     let limits = AdminLoginRateLimitConfig::new(Duration::from_secs(60), 12).unwrap();
-    let storage = ServiceStorage::new(&dir.path().join("test.sqlite3"));
+    let storage = Arc::new(ServiceStorage::new(&dir.path().join("test.sqlite3")));
     storage.initialize().await.unwrap();
-    let store = storage.audit.clone();
     let mut server = HyperHttpServer::new(HttpServerConfig::new("127.0.0.1", 0));
     account::register_with_login_listener(
         &mut server,
         config,
         limits,
-        Arc::new(Forward(LoginAudit(store.clone()))),
+        Arc::new(Forward(LoginAudit::new(storage.clone()))),
     )
     .unwrap();
     let server = Arc::new(server);
@@ -776,7 +776,8 @@ async fn t009_concurrent_attempts() {
         .await
         .unwrap();
     drop(server);
-    let page = store
+    let page = storage
+        .audit
         .get()
         .unwrap()
         .query(AuditQuery {

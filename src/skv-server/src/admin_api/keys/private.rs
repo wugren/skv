@@ -124,7 +124,12 @@ impl Confirmed {
                 }
                 Ok(TransferResponse::Json(Response {
                     status: 200,
-                    data: key_json(&key, Some(0), now),
+                    data: key_json(
+                        &key,
+                        Some(0),
+                        now,
+                        &crate::notification::NotificationSetting::default(),
+                    ),
                 }))
             }
             Self::View(id) => {

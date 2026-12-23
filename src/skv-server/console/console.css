@@ -264,7 +264,7 @@ dd { min-width: 0; white-space: pre-wrap; }
 .table-wrap { overflow: auto; border-radius: 14px; border: 1px solid var(--line); }
 table { text-align: start; width: 100%; border-collapse: collapse; font-size: 12px; }
 th, td { padding: 12px; }
-th { background: var(--fill); color: #696970; font-weight: 550; white-space: nowrap; }
+th { background: var(--fill); color: #696970; font-weight: 550; white-space: nowrap; text-align: start; }
 td { border-top: 1px solid var(--line-soft); min-width: 95px; max-width: 260px; }
 td:first-child { min-width: 150px; }
 td .actions { flex-wrap: nowrap; }

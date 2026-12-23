@@ -1,5 +1,5 @@
 import { locale, onLocale, t } from './i18n.js';
-import { api, copy, dateTimeField, details, dialog, esc, field, fmt, list, openVaultUnlock, pill, readLocalDateTime, select, toast } from './ui.js';
+import { api, channelCheckboxes, copy, dateTimeField, details, dialog, esc, field, fmt, list, loadChannelOptions, openVaultUnlock, pill, readLocalDateTime, select, selectedNotification, toast } from './ui.js';
 
 const path = '/client-credentials';
 let environments, statuses, scopes;
@@ -70,6 +70,8 @@ function detail(c, reload) {
       [t("权限"), formatList(c.scopes.map(s => scopes[s] ?? s)) || t("无")],
       [t("密钥白名单"), c.all_keys ? t("全部密钥") : formatList(c.allowed_keys) || t("未授权任何密钥")],
       [t("来源限制"), formatList(c.allowed_cidrs) || t("不限")], [t("设备 ID"), c.device_id], [t("速率限制"), c.rate_limit],
+      [t("签名时发送通知"), c.notify_on_sign ? t("已开启") : t("已关闭")],
+      [t("通知通道"), formatList(c.notify_channels ?? []) || t("未选择")],
       [t("最近使用"), lastUse(c)], [t("累计签名"), c.signatures], [t("累计拒绝"), c.denied],
     ])}
     <div class="actions"><button type="button" class="btn" data-copy>${t("复制 AK ID")}</button>${actions}</div>
@@ -156,7 +158,14 @@ function expiryBody(form) {
   return { expires_at: Math.floor(deadline / 1000) };
 }
 
-function edit(c, reload) {
+async function edit(c, reload) {
+  let channels;
+  try {
+    channels = await loadChannelOptions();
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
   const panel = dialog(t("编辑客户端参数"), `
     <div class="grid">
       ${field(t("客户端名称"), '<input name="label" required maxlength="200">')}
@@ -173,6 +182,9 @@ function edit(c, reload) {
       ${field(t("设备 ID（可选）"), '<input name="device_id">')}
       ${field(t("速率限制（可选）"), '<input name="rate_limit" type="number" min="1" max="4294967295">')}
     </div>
+    <label><input type="checkbox" name="notify_on_sign" ${c.notify_on_sign ? 'checked' : ''}> ${t("签名时发送通知")}</label>
+    <div class="field"><span>${t("通知通道")}</span>${channelCheckboxes('notify_channels', c.notify_channels ?? [], channels)}</div>
+    <p class="muted">${t("仅向所选且当前启用的通道发送；暂停的通道会被跳过。")}</p>
     <p class="muted">${t("保存后立即生效，编辑前建立的会话绑定将失效；凭据 token 保持不变，不会重新显示。审计未确认时请先刷新核对，请勿重复提交。")}</p>`, {
     submit: t("保存修改"),
     async onSubmit(form, current) {
@@ -187,10 +199,12 @@ function edit(c, reload) {
         if (!Number.isInteger(rate) || rate < 1 || rate > 4294967295) throw new Error(t("速率限制应为 1 到 4294967295 的整数"));
         rate_limit = rate;
       }
+      const notify = selectedNotification(form, channels, 'notify_on_sign');
       await api(`${path}/${encodeURIComponent(c.ak_id)}`, { method: 'PATCH', body: {
         label, environment: form.get('environment'), ...expiryBody(form),
         scopes: form.getAll('scopes'), allowed_keys, allowed_cidrs: entries(form.get('allowed_cidrs')),
         device_id: form.get('device_id').trim() || null, rate_limit,
+        notify_on_sign: notify.enabled, notify_channels: notify.channels,
       } });
       toast(t("编辑成功"));
       reload();
@@ -274,7 +288,14 @@ function bindKeyPicker(panel) {
   load.onclick = loadKeys;
 }
 
-function issue(reload) {
+async function issue(reload) {
+  let channels;
+  try {
+    channels = await loadChannelOptions();
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
   const panel = dialog(t("签发客户端凭据"), `
     <div class="grid">
       ${field(t("客户端名称"), '<input name="label" required maxlength="200">')}
@@ -291,6 +312,9 @@ function issue(reload) {
       ${field(t("设备 ID（可选）"), '<input name="device_id">')}
       ${field(t("速率限制（可选）"), '<input name="rate_limit" type="number" min="1" max="4294967295">')}
     </div>
+    <label><input type="checkbox" name="notify_on_sign"> ${t("签名时发送通知")}</label>
+    <div class="field"><span>${t("通知通道")}</span>${channelCheckboxes('notify_channels', [], channels)}</div>
+    <p class="muted">${t("仅向所选且当前启用的通道发送；暂停的通道会被跳过。")}</p>
     <p class="muted">${t("签发后仅显示一次完整凭据。请核对权限和白名单，签发后可在凭据详情中编辑参数和启停状态。")}</p>`, {
     submit: t("签发凭据"),
     async onSubmit(form, current) {
@@ -298,10 +322,12 @@ function issue(reload) {
       if (!label || new TextEncoder().encode(label).length > 200) throw new Error(t("请输入名称，最多 200 字节"));
       const allowed_keys = entries(form.get('allowed_keys'));
       if (allowed_keys.some(id => !/^[\da-f]{32}$/i.test(id))) throw new Error(t("密钥 ID 应为 32 位十六进制字符"));
+      const notify = selectedNotification(form, channels, 'notify_on_sign');
       const result = await api(path, { method: 'POST', body: {
         label, environment: form.get('environment'), ...expiryBody(form),
         scopes: form.getAll('scopes'), allowed_keys, allowed_cidrs: entries(form.get('allowed_cidrs')),
         device_id: form.get('device_id').trim() || null, rate_limit: Number(form.get('rate_limit')) || null,
+        notify_on_sign: notify.enabled, notify_channels: notify.channels,
       } });
       current.close();
       showToken(result);

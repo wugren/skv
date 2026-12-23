@@ -17,6 +17,10 @@ fn id(value: &str) -> AlarmId {
     AlarmId::new(value).unwrap()
 }
 
+fn channel_name(value: &str) -> ChannelName {
+    ChannelName::new(value).unwrap()
+}
+
 struct Database {
     _directory: tempfile::TempDir,
     options: SqliteConnectOptions,
@@ -85,8 +89,7 @@ impl Control {
 }
 
 struct Probe {
-    id: AlarmId,
-    name: String,
+    name: ChannelName,
     kind: &'static str,
     mode: Mode,
     encoded_override: Option<Vec<u8>>,
@@ -100,8 +103,7 @@ impl Probe {
         let control = Arc::new(Control::default());
         (
             Self {
-                id: id(name),
-                name: name.into(),
+                name: channel_name(name),
                 kind: Self::KIND,
                 mode,
                 encoded_override: None,
@@ -112,17 +114,15 @@ impl Probe {
     }
 
     fn load(
-        id: AlarmId,
-        name: String,
+        name: ChannelName,
         config: &[u8],
     ) -> Result<Box<dyn AlarmService>, AlarmManagerError> {
-        let (id, mode) = if config == [200] {
-            (self::id("unexpected-restored-id"), Mode::Accept)
+        let (name, mode) = if config == [200] {
+            (channel_name("unexpected-restored-name"), Mode::Accept)
         } else {
-            (id, Mode::decode(config)?)
+            (name, Mode::decode(config)?)
         };
         Ok(Box::new(Self {
-            id,
             name,
             kind: Self::KIND,
             mode,
@@ -138,11 +138,7 @@ impl AlarmService for Probe {
         AlarmManager::register_loader(Self::KIND, Self::load)
     }
 
-    fn id(&self) -> &AlarmId {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
+    fn name(&self) -> &ChannelName {
         &self.name
     }
 
@@ -206,6 +202,7 @@ struct RecordingIo {
     replies: Value,
     posts: Mutex<Vec<(Url, Value)>>,
     mail: Mutex<Vec<Vec<u8>>>,
+    smtp_auth: Mutex<Vec<(String, String)>>,
 }
 
 impl RecordingIo {
@@ -214,34 +211,13 @@ impl RecordingIo {
             replies: reply,
             posts: Mutex::new(Vec::new()),
             mail: Mutex::new(Vec::new()),
+            smtp_auth: Mutex::new(Vec::new()),
         }
     }
 }
 
 #[async_trait]
 impl channels::DeliveryIo for RecordingIo {
-    fn secret(&self, reference: &SecretRef) -> Result<String, AlarmSendError> {
-        let reference: String = reference.clone().into();
-        match reference.as_str() {
-            "SKV_ALARM_TEST_FEISHU" => {
-                Ok("https://open.feishu.cn/open-apis/bot/v2/hook/fake-token".into())
-            }
-            "SKV_ALARM_TEST_LARK" => {
-                Ok("https://open.larksuite.com/open-apis/bot/v2/hook/lark-test-token".into())
-            }
-            "SKV_ALARM_TEST_WECOM" => {
-                Ok("https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-token".into())
-            }
-            "SKV_ALARM_TEST_SMTP" => {
-                Ok(r#"{"username":"synthetic","password":"smtp-secret-fixture"}"#.into())
-            }
-            "SKV_ALARM_TEST_UNTRUSTED" => {
-                Ok("https://example.test/open-apis/bot/v2/hook/fake-token".into())
-            }
-            _ => Err(AlarmSendError::MissingCredential),
-        }
-    }
-
     async fn post(&self, url: Url, payload: Value) -> Result<Value, AlarmSendError> {
         self.posts.lock().unwrap().push((url, payload));
         Ok(self.replies.clone())
@@ -249,10 +225,13 @@ impl channels::DeliveryIo for RecordingIo {
 
     async fn smtp(
         &self,
-        _config: &SmtpConfig,
-        _credentials: channels::SmtpSecret,
+        config: &SmtpConfig,
         message: Message,
     ) -> Result<(), AlarmSendError> {
+        self.smtp_auth
+            .lock()
+            .unwrap()
+            .push((config.username.clone(), config.password.clone()));
         self.mail.lock().unwrap().push(message.formatted());
         Ok(())
     }
@@ -264,9 +243,15 @@ fn mail_config() -> SmtpConfig {
         port: 465,
         from: "source@example.test".into(),
         recipients: vec!["destination@example.test".into()],
-        credentials: SecretRef::new("SKV_ALARM_TEST_SMTP").unwrap(),
+        username: "synthetic".into(),
+        password: "smtp-secret-fixture".into(),
     }
 }
+
+const FEISHU_URL: &str = "https://open.feishu.cn/open-apis/bot/v2/hook/fake-token";
+const LARK_URL: &str = "https://open.larksuite.com/open-apis/bot/v2/hook/lark-test-token";
+const WECOM_URL: &str =
+    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-token";
 
 mod unit {
     use super::*;
@@ -302,11 +287,10 @@ mod unit {
         );
         register_probe();
         assert_eq!(Probe::register(), Err(AlarmManagerError::DuplicateChannel));
-        assert!(SecretRef::new("https://example.test/plain-token").is_err());
         let mut invalid = mail_config();
         invalid.recipients.clear();
         assert!(matches!(
-            EmailAlarm::new(id("bad"), "missing recipients", invalid),
+            EmailAlarm::new(channel_name("bad"), invalid),
             Err(AlarmManagerError::InvalidConfig)
         ));
 
@@ -338,7 +322,7 @@ mod unit {
         drop(manager);
         let reopened = AlarmManager::open(pool).await.unwrap();
         assert_eq!(
-            reopened.test_send(&id("t007-first")).await.unwrap().outcome,
+            reopened.test_send(&channel_name("t007-first")).await.unwrap().outcome,
             DeliveryOutcome::Sent
         );
     }
@@ -459,27 +443,26 @@ mod dv {
     async fn t005_concrete_channels_and_targeted_test() {
         let io = Arc::new(RecordingIo::new(json!({"code":0, "errcode":0})));
         let feishu = FeishuLarkAlarm::with_io(
-            id("t005-feishu"),
-            "Feishu".into(),
-            SecretRef::new("SKV_ALARM_TEST_FEISHU").unwrap(),
+            channel_name("t005-feishu"),
+            FEISHU_URL.into(),
+            None,
             io.clone(),
         )
         .unwrap();
         let lark = FeishuLarkAlarm::with_io(
-            id("t005-lark"),
-            "Lark".into(),
-            SecretRef::new("SKV_ALARM_TEST_LARK").unwrap(),
+            channel_name("t005-lark"),
+            LARK_URL.into(),
+            None,
             io.clone(),
         )
         .unwrap();
         let wecom = WeComAlarm::with_io(
-            id("t005-wecom"),
-            "WeCom".into(),
-            SecretRef::new("SKV_ALARM_TEST_WECOM").unwrap(),
+            channel_name("t005-wecom"),
+            WECOM_URL.into(),
             io.clone(),
         )
         .unwrap();
-        let email = EmailAlarm::with_io(id("t005-email"), "SMTP".into(), mail_config(), io.clone())
+        let email = EmailAlarm::with_io(channel_name("t005-email"), mail_config(), io.clone())
             .unwrap();
         let message = AlarmMessage::test();
         for service in [&feishu as &dyn AlarmService, &lark, &wecom, &email] {
@@ -505,6 +488,10 @@ mod dv {
             assert!(payload.contains("destination@example.test"));
             assert!(payload.contains(message.title()) && payload.contains(message.body()));
             assert!(!payload.contains("smtp-secret-fixture"));
+            assert_eq!(
+                io.smtp_auth.lock().unwrap().as_slice(),
+                [("synthetic".to_string(), "smtp-secret-fixture".to_string())]
+            );
         }
 
         let db = Database::new();
@@ -512,7 +499,7 @@ mod dv {
         manager.add(Box::new(feishu)).await.unwrap();
         manager.add(Box::new(wecom)).await.unwrap();
         manager.add(Box::new(email)).await.unwrap();
-        let result = manager.test_send(&id("t005-wecom")).await.unwrap();
+        let result = manager.test_send(&channel_name("t005-wecom")).await.unwrap();
         assert_eq!(result.outcome, DeliveryOutcome::Sent);
         assert_eq!(io.posts.lock().unwrap().len(), 4);
         assert_eq!(
@@ -536,7 +523,7 @@ mod dv {
         let exhausted = add(&manager, "t006-exhausted", Mode::RetryAlways).await;
         let timed = add(&manager, "t006-timeout", Mode::Timeout).await;
         let paused = add(&manager, "t006-paused", Mode::Accept).await;
-        manager.pause(&id("t006-paused")).await.unwrap();
+        manager.pause(&channel_name("t006-paused")).await.unwrap();
 
         let message = AlarmMessage::test();
         let results = manager.dispatch(&message, AlarmTargets::AllEnabled).await;
@@ -544,19 +531,19 @@ mod dv {
             results,
             vec![
                 AlarmDelivery {
-                    id: id("t006-exhausted"),
+                    name: channel_name("t006-exhausted"),
                     outcome: DeliveryOutcome::Failed(AlarmSendError::Transient)
                 },
                 AlarmDelivery {
-                    id: id("t006-good"),
+                    name: channel_name("t006-good"),
                     outcome: DeliveryOutcome::Sent
                 },
                 AlarmDelivery {
-                    id: id("t006-retry"),
+                    name: channel_name("t006-retry"),
                     outcome: DeliveryOutcome::Sent
                 },
                 AlarmDelivery {
-                    id: id("t006-timeout"),
+                    name: channel_name("t006-timeout"),
                     outcome: DeliveryOutcome::Failed(AlarmSendError::Timeout)
                 },
             ]
@@ -579,15 +566,15 @@ mod dv {
         assert_eq!(
             lines,
             [
-                "alarm high-priority delivery-failed id=t006-exhausted class=Transient",
-                "alarm high-priority delivery-failed id=t006-timeout class=Timeout",
+                "alarm high-priority delivery-failed name=t006-exhausted class=Transient",
+                "alarm high-priority delivery-failed name=t006-timeout class=Timeout",
             ]
         );
         let selected = [
-            id("t006-good"),
-            id("t006-paused"),
-            id("t006-good"),
-            id("t006-missing"),
+            channel_name("t006-good"),
+            channel_name("t006-paused"),
+            channel_name("t006-good"),
+            channel_name("t006-missing"),
         ];
         let result = manager
             .dispatch(&message, AlarmTargets::Selected(&selected))
@@ -595,7 +582,7 @@ mod dv {
         assert_eq!(
             result,
             vec![AlarmDelivery {
-                id: id("t006-good"),
+                name: channel_name("t006-good"),
                 outcome: DeliveryOutcome::Sent
             }]
         );
@@ -621,7 +608,7 @@ mod dv {
         let manager = AlarmManager::open(pool.clone()).await.unwrap();
         let a = add(&manager, "t008-a", Mode::Accept).await;
         let b = add(&manager, "t008-b", Mode::Accept).await;
-        manager.pause(&id("t008-a")).await.unwrap();
+        manager.pause(&channel_name("t008-a")).await.unwrap();
         let message = AlarmMessage::test();
         assert_eq!(
             manager
@@ -632,7 +619,7 @@ mod dv {
         );
         assert_eq!([a.calls(), b.calls()], [0, 1]);
         assert_eq!(
-            manager.test_send(&id("t008-a")).await.unwrap().outcome,
+            manager.test_send(&channel_name("t008-a")).await.unwrap().outcome,
             DeliveryOutcome::SkippedPaused
         );
         drop(manager);
@@ -642,14 +629,14 @@ mod dv {
         let reopened = AlarmManager::open(pool.clone()).await.unwrap();
         assert_eq!(reopened.list().await[0].state, AlarmState::Paused);
         assert_eq!(
-            reopened.dispatch(&message, AlarmTargets::AllEnabled).await[0].id,
-            id("t008-b")
+            reopened.dispatch(&message, AlarmTargets::AllEnabled).await[0].name,
+            channel_name("t008-b")
         );
         assert_eq!(
-            reopened.test_send(&id("t008-a")).await.unwrap().outcome,
+            reopened.test_send(&channel_name("t008-a")).await.unwrap().outcome,
             DeliveryOutcome::SkippedPaused
         );
-        reopened.resume(&id("t008-a")).await.unwrap();
+        reopened.resume(&channel_name("t008-a")).await.unwrap();
         assert!(reopened.recent_failures().is_empty());
         let new_results = reopened.dispatch(&message, AlarmTargets::AllEnabled).await;
         assert_eq!(new_results.len(), 2);
@@ -658,15 +645,15 @@ mod dv {
                 .iter()
                 .all(|r| r.outcome == DeliveryOutcome::Sent)
         );
-        reopened.remove(&id("t008-b")).await.unwrap();
+        reopened.remove(&channel_name("t008-b")).await.unwrap();
         drop(reopened);
         pool.close().await;
 
         let reopened = AlarmManager::open(db.connect().await).await.unwrap();
-        assert_eq!(reopened.list().await[0].id, id("t008-a"));
+        assert_eq!(reopened.list().await[0].name, channel_name("t008-a"));
         assert_eq!(reopened.list().await[0].state, AlarmState::Enabled);
         assert_eq!(
-            reopened.test_send(&id("t008-b")).await,
+            reopened.test_send(&channel_name("t008-b")).await,
             Err(AlarmManagerError::UnknownId)
         );
     }
@@ -679,7 +666,7 @@ mod dv {
         let manager = AlarmManager::open(pool.clone()).await.unwrap();
         add(&manager, "t009-enabled", Mode::Accept).await;
         add(&manager, "t009-paused", Mode::Accept).await;
-        manager.pause(&id("t009-paused")).await.unwrap();
+        manager.pause(&channel_name("t009-paused")).await.unwrap();
         let before = manager.list().await;
         for operation in ["INSERT", "UPDATE", "DELETE"] {
             let sql = format!(
@@ -694,21 +681,21 @@ mod dv {
             Err(AlarmManagerError::Storage)
         );
         assert_eq!(
-            manager.pause(&id("t009-enabled")).await,
+            manager.pause(&channel_name("t009-enabled")).await,
             Err(AlarmManagerError::Storage)
         );
         assert_eq!(
-            manager.resume(&id("t009-paused")).await,
+            manager.resume(&channel_name("t009-paused")).await,
             Err(AlarmManagerError::Storage)
         );
         assert_eq!(
-            manager.remove(&id("t009-enabled")).await,
+            manager.remove(&channel_name("t009-enabled")).await,
             Err(AlarmManagerError::Storage)
         );
         assert_eq!(manager.list().await, before);
         assert_eq!(
             manager
-                .test_send(&id("t009-enabled"))
+                .test_send(&channel_name("t009-enabled"))
                 .await
                 .unwrap()
                 .outcome,
@@ -728,13 +715,13 @@ mod dv {
         let wire = add(&manager, "t010-inflight", Mode::Wait).await;
         let bg = {
             let manager = manager.clone();
-            tokio::spawn(async move { manager.test_send(&id("t010-inflight")).await.unwrap() })
+            tokio::spawn(async move { manager.test_send(&channel_name("t010-inflight")).await.unwrap() })
         };
         wire.started.notified().await;
-        manager.pause(&id("t010-inflight")).await.unwrap();
+        manager.pause(&channel_name("t010-inflight")).await.unwrap();
         assert_eq!(
             manager
-                .test_send(&id("t010-inflight"))
+                .test_send(&channel_name("t010-inflight"))
                 .await
                 .unwrap()
                 .outcome,
@@ -753,19 +740,19 @@ mod dv {
             let wire = add(&manager, name, Mode::WaitThenRetry).await;
             let bg = {
                 let manager = manager.clone();
-                tokio::spawn(async move { manager.test_send(&id(name)).await.unwrap() })
+                tokio::spawn(async move { manager.test_send(&channel_name(name)).await.unwrap() })
             };
             wire.started.notified().await;
             let replacement = if deleting {
-                manager.remove(&id(name)).await.unwrap();
+                manager.remove(&channel_name(name)).await.unwrap();
                 Some(add(&manager, name, Mode::Accept).await)
             } else {
-                manager.pause(&id(name)).await.unwrap();
-                manager.resume(&id(name)).await.unwrap();
+                manager.pause(&channel_name(name)).await.unwrap();
+                manager.resume(&channel_name(name)).await.unwrap();
                 None
             };
             assert_eq!(
-                manager.test_send(&id("t010-other")).await.unwrap().outcome,
+                manager.test_send(&channel_name("t010-other")).await.unwrap().outcome,
                 DeliveryOutcome::Sent
             );
             wire.release.notify_one();
@@ -781,14 +768,14 @@ mod dv {
         for i in 0..17 {
             let name = format!("t010-queued-{i}");
             let wire = add(&manager, &name, Mode::Wait).await;
-            queued.push((id(&name), wire));
+            queued.push((channel_name(&name), wire));
         }
-        let ids = queued.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        let names = queued.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>();
         let bg = {
             let manager = manager.clone();
             tokio::spawn(async move {
                 manager
-                    .dispatch(&AlarmMessage::test(), AlarmTargets::Selected(&ids))
+                    .dispatch(&AlarmMessage::test(), AlarmTargets::Selected(&names))
                     .await
             })
         };
@@ -814,7 +801,7 @@ mod dv {
             16
         );
         assert_eq!(
-            outcomes.iter().find(|r| &r.id == paused).unwrap().outcome,
+            outcomes.iter().find(|r| &r.name == paused).unwrap().outcome,
             DeliveryOutcome::SkippedPaused
         );
     }
@@ -839,49 +826,26 @@ mod dv {
         let alert = policy.evaluate(&input).await.unwrap().notification.unwrap();
         assert!(!alert.body().contains(input.login_key_id.as_str()));
         let webhook = WeComAlarm::with_io(
-            id("t011-webhook"),
-            "fixture".into(),
-            SecretRef::new("SKV_ALARM_TEST_WECOM").unwrap(),
+            channel_name("t011-webhook"),
+            WECOM_URL.into(),
             io.clone(),
         )
         .unwrap();
         let smtp =
-            EmailAlarm::with_io(id("t011-mail"), "fixture".into(), mail_config(), io.clone())
-                .unwrap();
-        let missing = FeishuLarkAlarm::with_io(
-            id("t011-missing"),
-            "missing".into(),
-            SecretRef::new("SKV_ALARM_TEST_MISSING").unwrap(),
-            io.clone(),
-        )
-        .unwrap();
-        let invalid = FeishuLarkAlarm::with_io(
-            id("t011-untrusted"),
-            "invalid".into(),
-            SecretRef::new("SKV_ALARM_TEST_UNTRUSTED").unwrap(),
-            io.clone(),
-        )
-        .unwrap();
+            EmailAlarm::with_io(channel_name("t011-mail"), mail_config(), io.clone()).unwrap();
         for channel in [
             Box::new(webhook) as Box<dyn AlarmService>,
             Box::new(smtp),
-            Box::new(missing),
-            Box::new(invalid),
         ] {
             manager.add(channel).await.unwrap();
         }
         let results = manager.dispatch(&alert, AlarmTargets::AllEnabled).await;
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0].name, channel_name("t011-mail"));
         assert_eq!(results[0].outcome, DeliveryOutcome::Sent);
+        assert_eq!(results[1].name, channel_name("t011-webhook"));
         assert_eq!(
             results[1].outcome,
-            DeliveryOutcome::Failed(AlarmSendError::MissingCredential)
-        );
-        assert_eq!(
-            results[2].outcome,
-            DeliveryOutcome::Failed(AlarmSendError::InvalidConfiguration)
-        );
-        assert_eq!(
-            results[3].outcome,
             DeliveryOutcome::Failed(AlarmSendError::Rejected)
         );
         let rows: Vec<Vec<u8>> = sqlx::query_scalar("SELECT config FROM skv_alarm_service_v1")
@@ -893,21 +857,15 @@ mod dv {
             .map(|bytes| String::from_utf8_lossy(bytes))
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(
-            db_rows.contains("SKV_ALARM_TEST_SMTP") && db_rows.contains("SKV_ALARM_TEST_WECOM")
-        );
+        assert!(db_rows.contains("fake-wecom-token") && db_rows.contains("smtp-secret-fixture"));
         let mut lines: Vec<_> = diagnostics.try_iter().collect();
         lines.sort();
         assert_eq!(
             lines,
-            [
-                "alarm high-priority delivery-failed id=t011-missing class=MissingCredential",
-                "alarm high-priority delivery-failed id=t011-untrusted class=InvalidConfiguration",
-                "alarm high-priority delivery-failed id=t011-webhook class=Rejected",
-            ]
+            ["alarm high-priority delivery-failed name=t011-webhook class=Rejected"]
         );
         let exposed = format!(
-            "{:?}{results:?}{:?}{db_rows}{lines:?}",
+            "{:?}{results:?}{:?}{lines:?}",
             manager.list().await,
             manager.recent_failures()
         );
@@ -915,6 +873,7 @@ mod dv {
             "fake-wecom-token",
             "smtp-secret-fixture",
             "https://qyapi.weixin.qq.com",
+            "synthetic",
         ] {
             assert!(!exposed.contains(secret));
         }
@@ -932,5 +891,413 @@ mod dv {
         assert!(
             body.contains("decision=deny_and_alert") && body.contains("event_id=synthetic-event")
         );
+        assert_eq!(
+            io.smtp_auth.lock().unwrap().as_slice(),
+            [("synthetic".to_string(), "smtp-secret-fixture".to_string())]
+        );
+    }
+
+    #[test]
+    fn t012_direct_config_and_channel_name_validation() {
+        let trimmed = ChannelName::new("  值班 通知  ").unwrap();
+        assert_eq!(trimmed.as_str(), "值班 通知");
+        assert_eq!(trimmed, ChannelName::new("值班 通知").unwrap());
+        for invalid in ["", "   ", ".", "..", "a/b", "a\\b", "a\nb"] {
+            assert!(
+                ChannelName::new(invalid).is_err(),
+                "name should be rejected: {invalid:?}"
+            );
+        }
+        assert!(ChannelName::new("a".repeat(129)).is_err());
+        assert!(ChannelName::new("a".repeat(128)).is_ok());
+
+        let io = Arc::new(RecordingIo::new(json!({"code":0, "errcode":0})));
+        let feishu = FeishuLarkAlarm::with_io(
+            channel_name("feishu"),
+            FEISHU_URL.into(),
+            None,
+            io.clone(),
+        )
+        .unwrap();
+        let lark = FeishuLarkAlarm::with_io(
+            channel_name("lark"),
+            LARK_URL.into(),
+            None,
+            io.clone(),
+        )
+        .unwrap();
+        let wecom = WeComAlarm::with_io(channel_name("wecom"), WECOM_URL.into(), io.clone()).unwrap();
+        let email = EmailAlarm::with_io(channel_name("mail"), mail_config(), io.clone()).unwrap();
+        for (service, expected) in [
+            (&feishu as &dyn AlarmService, FEISHU_URL),
+            (&lark, LARK_URL),
+            (&wecom, WECOM_URL),
+        ] {
+            let encoded = String::from_utf8(service.encode_config().unwrap()).unwrap();
+            assert_eq!(encoded, format!("{{\"webhook\":\"{expected}\"}}"));
+        }
+        let encoded_email = String::from_utf8(email.encode_config().unwrap()).unwrap();
+        assert!(encoded_email.contains("\"username\":\"synthetic\""));
+        assert!(encoded_email.contains("\"password\":\"smtp-secret-fixture\""));
+        assert!(!encoded_email.contains("credentials"));
+
+        for invalid in [
+            "SKV_ALARM_TEST_FEISHU",
+            "http://open.feishu.cn/open-apis/bot/v2/hook/fake-token",
+            "https://open.feishu.cn:8443/open-apis/bot/v2/hook/fake-token",
+            "https://user@open.feishu.cn/open-apis/bot/v2/hook/fake-token",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/fake-token#frag",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/fake-token?x=1",
+            "https://open.feishu.cn/open-apis/bot/v2/hook/",
+            "https://example.test/open-apis/bot/v2/hook/fake-token",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-token",
+            "",
+        ] {
+            assert!(
+                FeishuLarkAlarm::with_io(
+                    channel_name("bad"),
+                    invalid.into(),
+                    None,
+                    io.clone(),
+                )
+                .is_err(),
+                "feishu should reject: {invalid:?}"
+            );
+        }
+        for invalid in [
+            "SKV_ALARM_TEST_WECOM",
+            "http://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-token",
+            "https://qyapi.weixin.qq.com:8443/cgi-bin/webhook/send?key=fake-wecom-token",
+            "https://user:pass@qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-token",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake-wecom-token#frag",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake&other=1",
+            "https://qyapi.weixin.qq.com/cgi-bin/webhook/other?key=fake",
+            "https://example.test/cgi-bin/webhook/send?key=fake",
+            "",
+        ] {
+            assert!(
+                WeComAlarm::with_io(channel_name("bad"), invalid.into(), io.clone()).is_err(),
+                "wecom should reject: {invalid:?}"
+            );
+        }
+        for (username, password) in [
+            ("", "smtp-secret-fixture"),
+            ("synthetic", ""),
+            ("bad\nuser", "smtp-secret-fixture"),
+            ("synthetic", "bad\npass"),
+            ("a".repeat(257).as_str(), "smtp-secret-fixture"),
+            ("synthetic", "a".repeat(4097).as_str()),
+        ] {
+            let mut config = mail_config();
+            config.username = username.into();
+            config.password = password.into();
+            assert!(EmailAlarm::with_io(channel_name("bad-mail"), config, io.clone()).is_err());
+        }
+        let old_email = r#"{"host":"smtp.example.test","port":465,"from":"source@example.test","recipients":["destination@example.test"],"credentials":"SKV_ALARM_TEST_SMTP"}"#;
+        assert!(serde_json::from_str::<SmtpConfig>(old_email).is_err());
+        assert!(serde_json::from_str::<SmtpConfig>(r#"{"host":"smtp.example.test","port":465,"from":"source@example.test","recipients":["destination@example.test"],"username":"synthetic","password":"smtp-secret-fixture","extra":1}"#).is_err());
+        assert!(io.posts.lock().unwrap().is_empty());
+        assert!(io.mail.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn t015_feishu_secret_config_and_signing() {
+        use base64::Engine as _;
+        use hmac::{Hmac, Mac};
+        use sha2::Sha256;
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        fn assert_signed_payload(
+            payload: &Value,
+            text: &str,
+            secret: &str,
+            before: u64,
+            after: u64,
+        ) {
+            assert_eq!(payload["msg_type"], "text");
+            assert_eq!(payload["content"]["text"], text);
+            let timestamp = payload["timestamp"].as_str().unwrap();
+            let parsed: u64 = timestamp.parse().unwrap();
+            assert!(parsed >= before && parsed <= after);
+            let mut mac =
+                Hmac::<Sha256>::new_from_slice(format!("{timestamp}\n{secret}").as_bytes())
+                    .unwrap();
+            mac.update(b"");
+            let expected = base64::engine::general_purpose::STANDARD
+                .encode(mac.finalize().into_bytes());
+            assert_eq!(payload["sign"], expected);
+            assert!(!payload.to_string().contains(secret));
+        }
+
+        let io = Arc::new(RecordingIo::new(json!({"code":0, "errcode":0})));
+        let feishu = FeishuLarkAlarm::with_io(
+            channel_name("signed-feishu"),
+            FEISHU_URL.into(),
+            Some("  feishu-secret-fixture  ".into()),
+            io.clone(),
+        )
+        .unwrap();
+        let lark = FeishuLarkAlarm::with_io(
+            channel_name("signed-lark"),
+            LARK_URL.into(),
+            Some("lark-secret-fixture".into()),
+            io.clone(),
+        )
+        .unwrap();
+        let encoded: Value =
+            serde_json::from_slice(&feishu.encode_config().unwrap()).unwrap();
+        assert_eq!(
+            encoded,
+            json!({"webhook": FEISHU_URL, "secret": "feishu-secret-fixture"})
+        );
+
+        for secret in [
+            String::new(),
+            "   ".into(),
+            "bad\nsecret".into(),
+            "bad\tsecret".into(),
+            "a".repeat(257),
+        ] {
+            assert!(
+                matches!(
+                    FeishuLarkAlarm::with_io(
+                        channel_name("bad-secret"),
+                        FEISHU_URL.into(),
+                        Some(secret),
+                        io.clone(),
+                    ),
+                    Err(AlarmManagerError::InvalidConfig)
+                ),
+                "invalid secret should be rejected"
+            );
+        }
+        assert!(
+            FeishuLarkAlarm::with_io(
+                channel_name("max-secret"),
+                FEISHU_URL.into(),
+                Some("a".repeat(256)),
+                io.clone(),
+            )
+            .is_ok()
+        );
+
+        let message = AlarmMessage::test();
+        let text = format!("{}\n{}", message.title(), message.body());
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        feishu.send(&message).await.unwrap();
+        lark.send(&message).await.unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        {
+            let posts = io.posts.lock().unwrap();
+            assert_eq!(posts.len(), 2);
+            assert_eq!(posts[0].0.host_str(), Some("open.feishu.cn"));
+            assert_signed_payload(
+                &posts[0].1,
+                &text,
+                "feishu-secret-fixture",
+                before,
+                after,
+            );
+            assert_eq!(posts[1].0.host_str(), Some("open.larksuite.com"));
+            assert_signed_payload(&posts[1].1, &text, "lark-secret-fixture", before, after);
+        }
+
+        let db = Database::new();
+        let manager = AlarmManager::open(db.connect().await).await.unwrap();
+        manager.add(Box::new(feishu)).await.unwrap();
+        assert!(!format!("{:?}", manager.list().await).contains("feishu-secret-fixture"));
+        let before = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let result = manager
+            .test_send(&channel_name("signed-feishu"))
+            .await
+            .unwrap();
+        let after = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        assert_eq!(result.outcome, DeliveryOutcome::Sent);
+        {
+            let posts = io.posts.lock().unwrap();
+            assert_eq!(posts.len(), 3);
+            assert_signed_payload(
+                &posts[2].1,
+                &text,
+                "feishu-secret-fixture",
+                before,
+                after,
+            );
+        }
+
+        let db = Database::new();
+        let pool = db.connect().await;
+        drop(AlarmManager::open(pool.clone()).await.unwrap());
+        for (name, config) in [
+            (
+                "feishu-compatible",
+                r#"{"webhook":"https://open.feishu.cn/open-apis/bot/v2/hook/compatible-token"}"#,
+            ),
+            (
+                "feishu-stored-secret",
+                r#"{"webhook":"https://open.larksuite.com/open-apis/bot/v2/hook/stored-token","secret":"stored-secret"}"#,
+            ),
+        ] {
+            sqlx::query(
+                "INSERT INTO skv_alarm_service_v1 (name, kind, config, enabled)
+                 VALUES (?, 'feishu_lark', ?, 1)",
+            )
+            .bind(name)
+            .bind(config.as_bytes())
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        let reopened = AlarmManager::open(pool).await.unwrap();
+        let names: Vec<String> = reopened
+            .list()
+            .await
+            .into_iter()
+            .map(|summary| summary.name.as_str().to_owned())
+            .collect();
+        assert_eq!(names, ["feishu-compatible", "feishu-stored-secret"]);
+    }
+
+    #[tokio::test]
+    async fn t013_invalid_endpoint_rejected_without_post() {
+        use channels::WebhookKind;
+        let io = Arc::new(RecordingIo::new(json!({"code":0, "errcode":0})));
+        for (kind, value) in [
+            (WebhookKind::FeishuLark, "https://example.test/open-apis/bot/v2/hook/x"),
+            (WebhookKind::FeishuLark, "http://open.feishu.cn/open-apis/bot/v2/hook/x"),
+            (
+                WebhookKind::WeCom,
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x&extra=1",
+            ),
+            (WebhookKind::WeCom, "https://example.test/cgi-bin/webhook/send?key=x"),
+        ] {
+            assert_eq!(
+                kind.validate_url(value).unwrap_err(),
+                AlarmSendError::InvalidConfiguration
+            );
+        }
+        assert!(
+            FeishuLarkAlarm::with_io(
+                channel_name("bad"),
+                "https://example.test/open-apis/bot/v2/hook/x".into(),
+                None,
+                io.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            WeComAlarm::with_io(
+                channel_name("bad"),
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x&extra=1".into(),
+                io.clone()
+            )
+            .is_err()
+        );
+        assert!(io.posts.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn t014_legacy_schema_and_configs_rejected() {
+        let legacy_db = Database::new();
+        let pool = legacy_db.connect().await;
+        sqlx::query(
+            "CREATE TABLE skv_alarm_service_v1 (
+                id TEXT PRIMARY KEY NOT NULL,
+                name TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                config BLOB NOT NULL,
+                enabled INTEGER NOT NULL CHECK(enabled IN (0, 1))
+            )",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO skv_alarm_service_v1 (id, name, kind, config, enabled)
+             VALUES ('old', 'Legacy', 'wecom', ?, 1)",
+        )
+        .bind(&br#"{"webhook":"SKV_ALARM_LEGACY"}"#[..])
+        .execute(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            AlarmManager::open(pool.clone()).await.err(),
+            Some(AlarmManagerError::InvalidConfig)
+        );
+        let columns: Vec<String> =
+            sqlx::query_scalar("SELECT name FROM pragma_table_info('skv_alarm_service_v1') ORDER BY cid")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(columns, ["id", "name", "kind", "config", "enabled"]);
+        let rows: Vec<String> =
+            sqlx::query_scalar("SELECT id || ':' || name FROM skv_alarm_service_v1")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(rows, ["old:Legacy"]);
+        drop(pool);
+
+        for (kind, config) in [
+            ("wecom", r#"{"webhook":"SKV_ALARM_LEGACY"}"#.to_string()),
+            (
+                "email",
+                r#"{"host":"smtp.example.test","port":465,"from":"source@example.test","recipients":["destination@example.test"],"credentials":"SKV_ALARM_SMTP"}"#.to_string(),
+            ),
+            ("feishu_lark", r#"{"webhook":"https://example.test/hook"}"#.to_string()),
+            (
+                "wecom",
+                r#"{"webhook":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=fake","secret":"unexpected"}"#.to_string(),
+            ),
+            (
+                "feishu_lark",
+                r#"{"webhook":"https://open.feishu.cn/open-apis/bot/v2/hook/fake","secret":""}"#.to_string(),
+            ),
+            (
+                "feishu_lark",
+                r#"{"webhook":"https://open.feishu.cn/open-apis/bot/v2/hook/fake","secret":"bad\nsecret"}"#.to_string(),
+            ),
+            (
+                "feishu_lark",
+                r#"{"webhook":"https://open.feishu.cn/open-apis/bot/v2/hook/fake","extra":1}"#.to_string(),
+            ),
+        ] {
+            let db = Database::new();
+            let pool = db.connect().await;
+            drop(AlarmManager::open(pool.clone()).await.unwrap());
+            sqlx::query(
+                "INSERT INTO skv_alarm_service_v1 (name, kind, config, enabled)
+                 VALUES ('legacy', ?, ?, 1)",
+            )
+            .bind(kind)
+            .bind(config.as_bytes())
+            .execute(&pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                AlarmManager::open(pool.clone()).await.err(),
+                Some(AlarmManagerError::InvalidConfig),
+                "{kind}"
+            );
+            let stored: Vec<u8> =
+                sqlx::query_scalar("SELECT config FROM skv_alarm_service_v1 WHERE name = 'legacy'")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(stored, config.as_bytes());
+        }
     }
 }

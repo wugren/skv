@@ -764,6 +764,7 @@ async fn integration_t011_revocation_expiry_key_delete_and_lock() {
         allowed_cidrs: Vec::new(),
         device_id: None,
         rate_limit: None,
+        ..CredentialPolicy::default()
     };
     manager.update_policy(ak_id, narrowed).await.unwrap();
     let (status, _, _) = service

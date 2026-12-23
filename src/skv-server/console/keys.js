@@ -1,5 +1,5 @@
 import { t } from './i18n.js';
-import { api, copy, dateTimeField, details, dialog, esc, field, fmt, list, newPassphraseRule, openVaultUnlock, pill, readLocalDateTime, renderVaultUnlock, select, toast, transferKey, transferVault } from './ui.js';
+import { api, channelCheckboxes, copy, dateTimeField, details, dialog, esc, field, fmt, list, loadChannelOptions, newPassphraseRule, openVaultUnlock, pill, readLocalDateTime, renderVaultUnlock, select, selectedNotification, toast, transferKey, transferVault } from './ui.js';
 
 const algorithms = [['ssh-ed25519', 'Ed25519'], ['ecdsa-sha2-nistp256', 'ECDSA P-256'], ['ssh-rsa', 'RSA']];
 const keyPath = key => `/keys/${encodeURIComponent(key.key_id)}`;
@@ -22,6 +22,7 @@ function render({ keys, summary, stats_available }) {
       <div class="muted">${esc(expiry(key))}</div></td>
     <td><div class="actions">
       <button type="button" class="btn" data-detail="${index}">${t("详情")}</button>
+      <button type="button" class="btn" data-notify="${index}">${t("设置通知")}</button>
       <button type="button" class="btn" data-copy="${index}">${t("复制公钥")}</button>
       <button type="button" class="btn danger" data-delete="${index}">${t("删除")}</button>
     </div></td>
@@ -44,27 +45,34 @@ async function showKey(button, key, reload) {
   try {
     const item = await api(keyPath(key));
     if (!button.isConnected || document.querySelector('dialog[open]')) return;
-    const drawer = dialog(t("密钥详情"), `
+    const modal = dialog(t("密钥详情"), `
       ${details([
         [t("密钥 ID"), item.key_id], [t("别名"), item.alias], [t("注释"), item.comment],
         [t("用途"), item.purpose], [t("算法"), item.algorithm], [t("指纹"), item.fingerprint],
         [t("创建时间"), fmt(item.created_at)], [t("到期时间"), expiry(item)],
         [t("状态"), item.expired ? t("已过期") : t("未过期")],
         [t("今日签名（UTC）"), item.today_signatures ?? t("统计不可用")],
+        [t("签名时发送通知"), item.notify_on_sign ? t("已开启") : t("已关闭")],
+        [t("通知通道"), (item.notify_channels ?? []).join(', ') || t("未选择")],
       ])}
       ${field(t("公钥"), `<textarea class="mono" readonly rows="4">${esc(item.public_key)}</textarea>`)}
       <div class="actions">
         <button type="button" class="btn" data-public-key>${t("复制公钥")}</button>
         <button type="button" class="btn primary" data-publish ${item.expired ? 'disabled' : ''}>${t("发布到客户端")}</button>
+        <button type="button" class="btn" data-edit-notify>${t("编辑通知")}</button>
         <button type="button" class="btn" data-view-private>${t("查看私钥")}</button>
       </div>
-      ${item.expired ? `<p class="muted">${t("密钥已过期，无法发布。")}</p>` : ''}`, { drawer: true });
-    drawer.querySelector('[data-public-key]').onclick = () => copy(item.public_key);
-    drawer.querySelector('[data-publish]').onclick = () => {
-      drawer.close();
+      ${item.expired ? `<p class="muted">${t("密钥已过期，无法发布。")}</p>` : ''}`);
+    modal.querySelector('[data-public-key]').onclick = () => copy(item.public_key);
+    modal.querySelector('[data-publish]').onclick = () => {
+      modal.close();
       publishKey(item.key_id, false);
     };
-    drawer.querySelector('[data-view-private]').onclick = () => viewPrivateKey(item);
+    modal.querySelector('[data-edit-notify]').onclick = () => {
+      modal.close();
+      editNotification(item, reload);
+    };
+    modal.querySelector('[data-view-private]').onclick = () => viewPrivateKey(item);
   } catch (error) {
     if (error.status === 423) {
       openVaultUnlock(error.state, reload);
@@ -75,6 +83,35 @@ async function showKey(button, key, reload) {
     button.disabled = false;
     button.textContent = t("详情");
   }
+}
+
+async function editNotification(key, reload) {
+  let channels;
+  try {
+    channels = await loadChannelOptions();
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  const modal = dialog(t("编辑签名通知"), `
+    <p class="muted">${t("仅当此密钥被签名时发送通知；也可在客户端授权中为客户端设置通知。")}</p>
+    <label><input type="checkbox" name="notify_on_sign" ${key.notify_on_sign ? 'checked' : ''}> ${t("签名时发送通知")}</label>
+    <div class="field"><span>${t("通知通道")}</span>${channelCheckboxes('notify_channels', key.notify_channels ?? [], channels)}</div>
+    <p class="muted">${t("仅向所选且当前启用的通道发送；暂停的通道会被跳过。")}</p>`, {
+    submit: t("保存通知设置"),
+    async onSubmit(form) {
+      const setting = selectedNotification(form, channels, 'notify_on_sign');
+      await api(keyPath(key), { method: 'PATCH', body: {
+        notify_on_sign: setting.enabled, notify_channels: setting.channels,
+      } });
+      toast(t("通知设置已保存"));
+      reload();
+    },
+  });
+  const toggle = modal.querySelector('[name=notify_on_sign]');
+  const selected = new Set(key.notify_channels ?? []);
+  for (const box of modal.querySelectorAll('[name=notify_channels]')) box.checked = selected.has(box.value);
+  return toggle;
 }
 
 const keyExpiryOptions = { minutes: true, optional: true };
@@ -461,6 +498,9 @@ export function keys(root, params) {
       if (!data) return;
       root.querySelectorAll('[data-detail]').forEach(button => {
         button.onclick = () => showKey(button, data.keys[button.dataset.detail], reload);
+      });
+      root.querySelectorAll('[data-notify]').forEach(button => {
+        button.onclick = () => editNotification(data.keys[button.dataset.notify], reload);
       });
       root.querySelectorAll('[data-copy]').forEach(button => {
         button.onclick = () => copy(data.keys[button.dataset.copy].public_key);

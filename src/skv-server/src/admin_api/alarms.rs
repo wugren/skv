@@ -13,9 +13,9 @@ use tokio::time::timeout;
 
 use crate::{
     alarm::{
-        AlarmDelivery, AlarmId, AlarmInstanceSummary, AlarmManager, AlarmManagerError,
-        AlarmSendError, AlarmService, AlarmState, DeliveryOutcome, EmailAlarm, FeishuLarkAlarm,
-        SecretRef, SmtpConfig, WeComAlarm,
+        AlarmDelivery, AlarmInstanceSummary, AlarmManager, AlarmManagerError, AlarmSendError,
+        AlarmService, AlarmState, ChannelName, DeliveryOutcome, EmailAlarm, FeishuLarkAlarm,
+        SmtpConfig, WeComAlarm,
     },
     audit::{AuditAction, AuditActor, AuditEvent, AuditObject},
     storage::{ServiceStorage, SharedAudit, report_storage_error},
@@ -31,13 +31,13 @@ fn failure(status: StatusCode) -> Failure {
     (status, json!({"error": status.canonical_reason()}))
 }
 
-fn completed_failure(id: &AlarmId) -> Failure {
+fn completed_failure(name: &ChannelName) -> Failure {
     (
         StatusCode::SERVICE_UNAVAILABLE,
         json!({
             "error": StatusCode::SERVICE_UNAVAILABLE.canonical_reason(),
             "operation_completed": true,
-            "id": id.as_str(),
+            "name": name.as_str(),
         }),
     )
 }
@@ -60,7 +60,6 @@ fn status(error: AlarmManagerError) -> StatusCode {
 
 fn send_reason(error: AlarmSendError) -> &'static str {
     match error {
-        AlarmSendError::MissingCredential => "missing_credential",
         AlarmSendError::InvalidConfiguration => "invalid_configuration",
         AlarmSendError::Timeout => "timeout",
         AlarmSendError::Rejected => "rejected",
@@ -78,8 +77,7 @@ fn state_name(state: AlarmState) -> &'static str {
 
 fn channel_json(channel: &AlarmInstanceSummary) -> Value {
     json!({
-        "id": channel.id.as_str(),
-        "name": channel.name,
+        "name": channel.name.as_str(),
         "kind": channel.kind,
         "state": state_name(channel.state),
     })
@@ -88,15 +86,15 @@ fn channel_json(channel: &AlarmInstanceSummary) -> Value {
 fn delivery_json(delivery: &AlarmDelivery) -> Value {
     match delivery.outcome {
         DeliveryOutcome::Sent => json!({
-            "id": delivery.id.as_str(),
+            "name": delivery.name.as_str(),
             "outcome": "sent",
         }),
         DeliveryOutcome::SkippedPaused => json!({
-            "id": delivery.id.as_str(),
+            "name": delivery.name.as_str(),
             "outcome": "skipped_paused",
         }),
         DeliveryOutcome::Failed(error) => json!({
-            "id": delivery.id.as_str(),
+            "name": delivery.name.as_str(),
             "outcome": "failed",
             "reason": send_reason(error),
         }),
@@ -110,11 +108,44 @@ fn manager(storage: &ServiceStorage) -> Result<&AlarmManager, Failure> {
         .ok_or_else(|| failure(StatusCode::SERVICE_UNAVAILABLE))
 }
 
-fn id_param(request: &HyperRequest) -> Result<AlarmId, Failure> {
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            if index + 2 >= bytes.len() {
+                return None;
+            }
+            let high = hex_value(bytes[index + 1])?;
+            let low = hex_value(bytes[index + 2])?;
+            decoded.push(high * 16 + low);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).ok()
+}
+
+fn name_param(request: &HyperRequest) -> Result<ChannelName, Failure> {
     request
-        .param("id")
+        .param("name")
         .map_err(|_| failure(StatusCode::BAD_REQUEST))
-        .and_then(|raw| AlarmId::new(raw.to_owned()).map_err(|_| failure(StatusCode::BAD_REQUEST)))
+        .and_then(|raw| percent_decode(raw).ok_or_else(|| failure(StatusCode::BAD_REQUEST)))
+        .and_then(|decoded| {
+            ChannelName::new(decoded).map_err(|_| failure(StatusCode::BAD_REQUEST))
+        })
 }
 
 #[derive(Deserialize)]
@@ -151,7 +182,7 @@ struct Filter {
     state: Option<AlarmState>,
     kind: Option<&'static str>,
     limit: usize,
-    cursor: Option<AlarmId>,
+    cursor: Option<ChannelName>,
 }
 
 impl ListParams {
@@ -172,8 +203,7 @@ impl ListParams {
                 .cursor
                 .as_deref()
                 .map(|text| {
-                    AlarmId::new(text.to_owned())
-                        .map_err(|_| failure(StatusCode::BAD_REQUEST))
+                    ChannelName::new(text).map_err(|_| failure(StatusCode::BAD_REQUEST))
                 })
                 .transpose()?,
         })
@@ -183,7 +213,6 @@ impl ListParams {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CreateBody {
-    id: String,
     name: String,
     #[serde(rename = "type")]
     kind: String,
@@ -198,12 +227,21 @@ struct WebhookConfigBody {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct FeishuConfigBody {
+    webhook: String,
+    #[serde(default)]
+    secret: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct EmailConfigBody {
     host: String,
     port: u16,
     from: String,
     recipients: Vec<String>,
-    credentials: String,
+    username: String,
+    password: String,
 }
 
 #[derive(Deserialize)]
@@ -212,15 +250,14 @@ struct ToggleBody {
     enabled: bool,
 }
 
-fn parse_webhook(config: Value) -> Result<SecretRef, Failure> {
+fn parse_webhook(config: Value) -> Result<String, Failure> {
     let config: WebhookConfigBody =
         serde_json::from_value(config).map_err(|_| failure(StatusCode::BAD_REQUEST))?;
-    SecretRef::new(config.webhook).map_err(|_| failure(StatusCode::BAD_REQUEST))
+    Ok(config.webhook)
 }
 
 fn build_service(
-    id: &AlarmId,
-    name: &str,
+    name: &ChannelName,
     kind: &str,
     config: Value,
 ) -> Result<Box<dyn AlarmService>, Failure> {
@@ -228,30 +265,29 @@ fn build_service(
     match kind {
         "wecom" => {
             let webhook = parse_webhook(config)?;
-            WeComAlarm::new(id.clone(), name.to_owned(), webhook)
+            WeComAlarm::new(name.clone(), webhook)
                 .map(|service| Box::new(service) as Box<dyn AlarmService>)
                 .map_err(|_| invalid())
         }
         "feishu_lark" => {
-            let webhook = parse_webhook(config)?;
-            FeishuLarkAlarm::new(id.clone(), name.to_owned(), webhook)
+            let config: FeishuConfigBody =
+                serde_json::from_value(config).map_err(|_| invalid())?;
+            FeishuLarkAlarm::new(name.clone(), config.webhook, config.secret)
                 .map(|service| Box::new(service) as Box<dyn AlarmService>)
                 .map_err(|_| invalid())
         }
         "email" => {
             let config: EmailConfigBody =
                 serde_json::from_value(config).map_err(|_| invalid())?;
-            let credentials =
-                SecretRef::new(config.credentials).map_err(|_| invalid())?;
             EmailAlarm::new(
-                id.clone(),
-                name.to_owned(),
+                name.clone(),
                 SmtpConfig {
                     host: config.host,
                     port: config.port,
                     from: config.from,
                     recipients: config.recipients,
-                    credentials,
+                    username: config.username,
+                    password: config.password,
                 },
             )
             .map(|service| Box::new(service) as Box<dyn AlarmService>)
@@ -261,7 +297,7 @@ fn build_service(
     }
 }
 
-async fn record_audit(audit: &SharedAudit, identity: &AdminIdentity, id: &AlarmId) -> bool {
+async fn record_audit(audit: &SharedAudit, identity: &AdminIdentity, name: &ChannelName) -> bool {
     let Some(log) = audit.get() else {
         report_storage_error("alarm channel audit unavailable");
         return false;
@@ -269,7 +305,7 @@ async fn record_audit(audit: &SharedAudit, identity: &AdminIdentity, id: &AlarmI
     let event = AuditEvent {
         actor: AuditActor::Administrator(identity.subject().to_owned()),
         action: AuditAction::AlarmChannelChanged,
-        object: Some(AuditObject::AlarmChannel(id.clone())),
+        object: Some(AuditObject::AlarmChannel(name.clone())),
         source_ip: None,
     };
     match timeout(AUDIT_TIMEOUT, log.record(event)).await {
@@ -312,15 +348,15 @@ async fn list(
                 && filter
                     .cursor
                     .as_ref()
-                    .is_none_or(|cursor| channel.id > *cursor)
+                    .is_none_or(|cursor| channel.name > *cursor)
         })
         .collect();
-    selected.sort_by(|left, right| left.id.cmp(&right.id));
+    selected.sort_by(|left, right| left.name.cmp(&right.name));
     let more = selected.len() > filter.limit;
     let page = &selected[..selected.len().min(filter.limit)];
     let entries: Vec<Value> = page.iter().map(|channel| channel_json(channel)).collect();
     let next_cursor = more
-        .then(|| page.last().map(|channel| channel.id.as_str().to_owned()))
+        .then(|| page.last().map(|channel| channel.name.as_str().to_owned()))
         .flatten();
     Ok(json!({
         "channels": entries,
@@ -345,19 +381,18 @@ async fn create(
         .body_json()
         .await
         .map_err(|_| failure(StatusCode::BAD_REQUEST))?;
-    let id = AlarmId::new(body.id).map_err(|_| failure(StatusCode::BAD_REQUEST))?;
+    let name = ChannelName::new(body.name).map_err(|_| failure(StatusCode::BAD_REQUEST))?;
     let kind = parse_kind(&body.kind)?;
-    let service = build_service(&id, &body.name, kind, body.config)?;
+    let service = build_service(&name, kind, body.config)?;
     manager(storage.as_ref())?
         .add(service)
         .await
         .map_err(|error| failure(status(error)))?;
-    if !record_audit(&storage.audit, &identity, &id).await {
-        return Err(completed_failure(&id));
+    if !record_audit(&storage.audit, &identity, &name).await {
+        return Err(completed_failure(&name));
     }
     Ok(json!({
-        "id": id.as_str(),
-        "name": body.name,
+        "name": name.as_str(),
         "kind": kind,
         "state": "enabled",
     }))
@@ -371,7 +406,7 @@ async fn toggle(
     let identity = super::authenticate(&request, auth)
         .await
         .map_err(failure)?;
-    let id = id_param(&request)?;
+    let name = name_param(&request)?;
     let body: ToggleBody = request
         .body_json()
         .await
@@ -383,11 +418,11 @@ async fn toggle(
         AlarmState::Paused
     };
     let (channel, changed) = manager
-        .set_state(&id, requested)
+        .set_state(&name, requested)
         .await
         .map_err(|error| failure(status(error)))?;
-    if changed && !record_audit(&storage.audit, &identity, &id).await {
-        return Err(completed_failure(&id));
+    if changed && !record_audit(&storage.audit, &identity, &name).await {
+        return Err(completed_failure(&name));
     }
     Ok(channel_json(&channel))
 }
@@ -400,9 +435,9 @@ async fn test_one(
     super::authenticate(&request, auth)
         .await
         .map_err(failure)?;
-    let id = id_param(&request)?;
+    let name = name_param(&request)?;
     let delivery = manager(storage.as_ref())?
-        .test_send(&id)
+        .test_send(&name)
         .await
         .map_err(|error| failure(status(error)))?;
     Ok(delivery_json(&delivery))
@@ -444,8 +479,8 @@ pub(super) fn register(
     storage: Arc<ServiceStorage>,
 ) {
     let channels_route = "/api/admin/v1/alarms/channels";
-    let detail_route = "/api/admin/v1/alarms/channels/:id";
-    let test_route = "/api/admin/v1/alarms/channels/:id/test";
+    let detail_route = "/api/admin/v1/alarms/channels/:name";
+    let test_route = "/api/admin/v1/alarms/channels/:name/test";
     let test_all_route = "/api/admin/v1/alarms/test";
 
     {

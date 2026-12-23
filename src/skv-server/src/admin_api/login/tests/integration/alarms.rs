@@ -1,7 +1,4 @@
-use std::{
-    env,
-    sync::Once,
-};
+use std::sync::Once;
 
 use http::StatusCode;
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
@@ -9,51 +6,86 @@ use serde_json::{Value, json};
 
 use super::{access, der, Service};
 use crate::alarm::{
-    AlarmId, AlarmManager, AlarmManagerError, AlarmMessage, AlarmSendError, AlarmService,
+    AlarmManager, AlarmManagerError, AlarmMessage, AlarmSendError, AlarmService, ChannelName,
 };
 use crate::audit::{AuditAction, AuditActor, AuditObject, AuditQuery};
 
-const MISSING_SECRET: &str = "SKV_ALARM_IT021_MISSING";
-const WEBHOOK_REF: &str = "SKV_ALARM_IT021_WEBHOOK";
-const EMAIL_REF: &str = "SKV_ALARM_IT021_SMTP";
+const WECOM_URL: &str =
+    "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=it021-wecom-token";
+const FEISHU_URL: &str = "https://open.feishu.cn/open-apis/bot/v2/hook/it021-feishu-token";
 
 fn channels_url(service: &Service) -> String {
     format!("{}/api/admin/v1/alarms/channels", service.url)
 }
 
-fn detail_url(service: &Service, id: &str) -> String {
-    format!("{}/api/admin/v1/alarms/channels/{id}", service.url)
+fn encoded_component(value: &str) -> String {
+    let mut encoded = String::new();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    encoded
 }
 
-fn test_url(service: &Service, id: &str) -> String {
-    format!("{}/api/admin/v1/alarms/channels/{id}/test", service.url)
+fn detail_url(service: &Service, name: &str) -> String {
+    format!(
+        "{}/api/admin/v1/alarms/channels/{}",
+        service.url,
+        encoded_component(name)
+    )
+}
+
+fn test_url(service: &Service, name: &str) -> String {
+    format!(
+        "{}/api/admin/v1/alarms/channels/{}/test",
+        service.url,
+        encoded_component(name)
+    )
 }
 
 fn test_all_url(service: &Service) -> String {
     format!("{}/api/admin/v1/alarms/test", service.url)
 }
 
-fn webhook_body(id: &str, name: &str, kind: &str, reference: &str) -> Value {
+fn webhook_body(name: &str, kind: &str, webhook: &str) -> Value {
     json!({
-        "id": id,
         "name": name,
         "type": kind,
-        "config": {"webhook": reference},
+        "config": {"webhook": webhook},
     })
 }
 
-fn email_body(id: &str, name: &str) -> Value {
+fn feishu_body(name: &str, secret: Option<&str>) -> Value {
+    let mut config = json!({"webhook": FEISHU_URL});
+    if let Some(secret) = secret {
+        config["secret"] = json!(secret);
+    }
     json!({
-        "id": id,
+        "name": name,
+        "type": "feishu_lark",
+        "config": config,
+    })
+}
+
+fn email_config() -> Value {
+    json!({
+        "host": "smtp.example.com",
+        "port": 465,
+        "from": "alerts@example.com",
+        "recipients": ["ops@example.com"],
+        "username": "synthetic-user",
+        "password": "synthetic-smtp-password",
+    })
+}
+
+fn email_body(name: &str) -> Value {
+    json!({
         "name": name,
         "type": "email",
-        "config": {
-            "host": "smtp.example.com",
-            "port": 465,
-            "from": "alerts@example.com",
-            "recipients": ["ops@example.com"],
-            "credentials": EMAIL_REF,
-        },
+        "config": email_config(),
     })
 }
 
@@ -85,11 +117,10 @@ async fn list_status(service: &Service, pair: &Value, query: &str) -> StatusCode
 }
 
 async fn list_request(service: &Service, pair: &Value, query: &str) -> reqwest::Response {
-    let url = if query.is_empty() {
-        channels_url(service)
-    } else {
-        format!("{}?{query}", channels_url(service))
-    };
+    let mut url = reqwest::Url::parse(&channels_url(service)).unwrap();
+    if !query.is_empty() {
+        url.set_query(Some(query));
+    }
     service
         .client
         .get(url)
@@ -97,6 +128,19 @@ async fn list_request(service: &Service, pair: &Value, query: &str) -> reqwest::
         .send()
         .await
         .unwrap()
+}
+
+async fn list_cursor(service: &Service, pair: &Value, cursor: &str, limit: u32) -> Value {
+    let response = service
+        .client
+        .get(channels_url(service))
+        .bearer_auth(access(pair))
+        .query(&[("cursor", cursor), ("limit", &limit.to_string())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    response.json().await.unwrap()
 }
 
 fn route_request(service: &Service, method: &str, url: &str) -> reqwest::RequestBuilder {
@@ -107,10 +151,10 @@ fn route_request(service: &Service, method: &str, url: &str) -> reqwest::Request
     }
 }
 
-async fn toggle(service: &Service, pair: &Value, id: &str, enabled: bool) -> (StatusCode, Value) {
+async fn toggle(service: &Service, pair: &Value, name: &str, enabled: bool) -> (StatusCode, Value) {
     let response = service
         .client
-        .patch(detail_url(service, id))
+        .patch(detail_url(service, name))
         .bearer_auth(access(pair))
         .json(&json!({"enabled": enabled}))
         .send()
@@ -120,10 +164,10 @@ async fn toggle(service: &Service, pair: &Value, id: &str, enabled: bool) -> (St
     (status, response.json().await.unwrap_or(Value::Null))
 }
 
-async fn test_one(service: &Service, pair: &Value, id: &str) -> Value {
+async fn test_one(service: &Service, pair: &Value, name: &str) -> Value {
     let response = service
         .client
-        .post(test_url(service, id))
+        .post(test_url(service, name))
         .bearer_auth(access(pair))
         .send()
         .await
@@ -144,18 +188,17 @@ async fn test_all(service: &Service, pair: &Value) -> Value {
     response.json().await.unwrap()
 }
 
-fn channel<'a>(page: &'a Value, id: &str) -> &'a Value {
+fn channel<'a>(page: &'a Value, name: &str) -> &'a Value {
     page["channels"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|entry| entry["id"] == id)
-        .unwrap_or_else(|| panic!("missing channel {id}: {page}"))
+        .find(|entry| entry["name"] == name)
+        .unwrap_or_else(|| panic!("missing channel {name}: {page}"))
 }
 
 struct FakeAlarm {
-    id: AlarmId,
-    name: String,
+    name: ChannelName,
     kind: &'static str,
     config: Vec<u8>,
     error: Option<AlarmSendError>,
@@ -167,17 +210,15 @@ fn fake_error(config: &[u8]) -> Option<AlarmSendError> {
         b"transport" => Some(AlarmSendError::Transport),
         b"transient" => Some(AlarmSendError::Transient),
         b"invalid_configuration" => Some(AlarmSendError::InvalidConfiguration),
-        b"missing_credential" => Some(AlarmSendError::MissingCredential),
         b"rejected" | b"fail" => Some(AlarmSendError::Rejected),
         _ => None,
     }
 }
 
 impl FakeAlarm {
-    fn new(id: &str, name: &str, config: &[u8]) -> Self {
+    fn new(name: &str, config: &[u8]) -> Self {
         Self {
-            id: AlarmId::new(id).unwrap(),
-            name: name.into(),
+            name: ChannelName::new(name).unwrap(),
             kind: "integration_fake",
             config: config.to_vec(),
             error: fake_error(config),
@@ -191,11 +232,7 @@ impl AlarmService for FakeAlarm {
         Ok(())
     }
 
-    fn id(&self) -> &AlarmId {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
+    fn name(&self) -> &ChannelName {
         &self.name
     }
 
@@ -216,12 +253,10 @@ impl AlarmService for FakeAlarm {
 }
 
 fn load_fake(
-    id: AlarmId,
-    name: String,
+    name: ChannelName,
     config: &[u8],
 ) -> Result<Box<dyn AlarmService>, AlarmManagerError> {
     Ok(Box::new(FakeAlarm {
-        id,
         name,
         kind: "integration_fake",
         config: config.to_vec(),
@@ -240,10 +275,10 @@ fn manager(service: &Service) -> &AlarmManager {
     service.storage.alarms.get().expect("alarm manager")
 }
 
-async fn add_fake(service: &Service, id: &str, config: &[u8]) {
+async fn add_fake(service: &Service, name: &str, config: &[u8]) {
     register_fake();
     manager(service)
-        .add(Box::new(FakeAlarm::new(id, id, config)))
+        .add(Box::new(FakeAlarm::new(name, config)))
         .await
         .unwrap();
 }
@@ -262,7 +297,7 @@ async fn t001_channel_list_and_toggle_persist() {
         create(
             &service,
             &pair,
-            webhook_body("alpha", "Alpha", "wecom", WEBHOOK_REF)
+            webhook_body("Alpha", "wecom", WECOM_URL)
         )
         .await
         .0,
@@ -272,7 +307,7 @@ async fn t001_channel_list_and_toggle_persist() {
         create(
             &service,
             &pair,
-            webhook_body("beta", "Beta", "feishu_lark", WEBHOOK_REF)
+            webhook_body("Beta", "feishu_lark", FEISHU_URL)
         )
         .await
         .0,
@@ -282,43 +317,49 @@ async fn t001_channel_list_and_toggle_persist() {
     let page = list(&service, &pair).await;
     assert_eq!(page["summary"]["total"], 2);
     assert_eq!(page["summary"]["enabled"], 2);
-    assert_eq!(channel(&page, "alpha")["name"], "Alpha");
-    assert_eq!(channel(&page, "alpha")["kind"], "wecom");
-    assert_eq!(channel(&page, "alpha")["state"], "enabled");
+    assert_eq!(channel(&page, "Alpha")["kind"], "wecom");
+    assert_eq!(channel(&page, "Alpha")["state"], "enabled");
+    assert_eq!(channel(&page, "Beta")["kind"], "feishu_lark");
+    assert_eq!(channel(&page, "Beta")["state"], "enabled");
     let rendered = page.to_string();
+    assert!(!rendered.contains("it021-wecom-token"));
+    assert!(!rendered.contains("it021-feishu-token"));
     assert!(!rendered.contains("SKV_ALARM_"));
-    assert!(!rendered.contains("webhook"));
-    assert!(!rendered.contains("credentials"));
+    assert!(!rendered.contains("\"id\""));
+    assert!(!rendered.contains("\"webhook\""));
+    assert!(!rendered.contains("\"credentials\""));
 
     let wecom = list_query(&service, &pair, "kind=wecom").await;
     assert_eq!(wecom["channels"].as_array().unwrap().len(), 1);
-    assert_eq!(wecom["channels"][0]["id"], "alpha");
+    assert_eq!(wecom["channels"][0]["name"], "Alpha");
     let first = list_query(&service, &pair, "limit=1").await;
     assert_eq!(first["channels"].as_array().unwrap().len(), 1);
-    assert_eq!(first["next_cursor"], "alpha");
+    assert_eq!(first["next_cursor"], "Alpha");
     assert_eq!(
-        list_query(&service, &pair, "cursor=alpha").await["channels"][0]["id"],
-        "beta"
+        list_query(&service, &pair, "cursor=Alpha").await["channels"][0]["name"],
+        "Beta"
     );
 
-    let (status, body) = toggle(&service, &pair, "alpha", false).await;
+    let (status, body) = toggle(&service, &pair, "Alpha", false).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["state"], "paused");
-    assert_eq!(channel(&list(&service, &pair).await, "alpha")["state"], "paused");
+    assert_eq!(body["name"], "Alpha");
+    assert!(body.get("id").is_none());
+    assert_eq!(channel(&list(&service, &pair).await, "Alpha")["state"], "paused");
 
     let paused = list_query(&service, &pair, "state=paused").await;
     assert_eq!(paused["channels"].as_array().unwrap().len(), 1);
-    assert_eq!(paused["channels"][0]["id"], "alpha");
+    assert_eq!(paused["channels"][0]["name"], "Alpha");
     let enabled = list_query(&service, &pair, "state=enabled").await;
     assert_eq!(enabled["channels"].as_array().unwrap().len(), 1);
-    assert_eq!(enabled["channels"][0]["id"], "beta");
+    assert_eq!(enabled["channels"][0]["name"], "Beta");
 
     for query in [
         "state=bogus",
         "kind=bogus",
         "limit=0",
         "limit=201",
-        "cursor=bad!",
+        "cursor=.",
     ] {
         assert_eq!(
             list_status(&service, &pair, query).await,
@@ -327,77 +368,62 @@ async fn t001_channel_list_and_toggle_persist() {
         );
     }
 
-    let (status, _) = toggle(&service, &pair, "alpha", true).await;
+    let (status, _) = toggle(&service, &pair, "Alpha", true).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(channel(&list(&service, &pair).await, "alpha")["state"], "enabled");
+    assert_eq!(channel(&list(&service, &pair).await, "Alpha")["state"], "enabled");
 
     let response = service
         .client
-        .patch(detail_url(&service, "alpha"))
+        .patch(detail_url(&service, "Alpha"))
         .bearer_auth(access(&pair))
         .json(&json!({"enabled": false, "config": {}}))
         .send()
         .await
         .unwrap();
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(channel(&list(&service, &pair).await, "alpha")["state"], "enabled");
+    assert_eq!(channel(&list(&service, &pair).await, "Alpha")["state"], "enabled");
 
     let (status, _) = toggle(&service, &pair, "missing", true).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 
-    let (status, _) = toggle(&service, &pair, "alpha", false).await;
+    let (status, _) = toggle(&service, &pair, "Alpha", false).await;
     assert_eq!(status, StatusCode::OK);
     let service = restart(service).await;
     let pair = service.login(true).await;
     let page = list(&service, &pair).await;
-    assert_eq!(channel(&page, "alpha")["state"], "paused");
-    assert_eq!(channel(&page, "beta")["state"], "enabled");
+    assert_eq!(channel(&page, "Alpha")["state"], "paused");
+    assert_eq!(channel(&page, "Beta")["state"], "enabled");
 }
 
 #[tokio::test]
 async fn t002_single_channel_test_reports_outcome() {
     let service = Service::start(10, true).await;
     let pair = service.login(true).await;
-    // The reference must resolve to no environment value.
-    unsafe {
-        env::remove_var(MISSING_SECRET);
-    }
     assert_eq!(
         create(
             &service,
             &pair,
-            webhook_body("missing", "Missing", "wecom", MISSING_SECRET)
+            webhook_body("Paused", "wecom", WECOM_URL)
         )
         .await
         .0,
         StatusCode::OK
     );
-    let body = test_one(&service, &pair, "missing").await;
-    assert_eq!(body["outcome"], "failed");
-    assert_eq!(body["reason"], "missing_credential");
-    assert!(!body.to_string().contains(MISSING_SECRET));
-
-    assert_eq!(
-        create(
-            &service,
-            &pair,
-            webhook_body("paused", "Paused", "wecom", WEBHOOK_REF)
-        )
-        .await
-        .0,
-        StatusCode::OK
-    );
-    assert_eq!(toggle(&service, &pair, "paused", false).await.0, StatusCode::OK);
-    let body = test_one(&service, &pair, "paused").await;
+    assert_eq!(toggle(&service, &pair, "Paused", false).await.0, StatusCode::OK);
+    let body = test_one(&service, &pair, "Paused").await;
+    assert_eq!(body["name"], "Paused");
     assert_eq!(body["outcome"], "skipped_paused");
     assert!(body.get("reason").is_none());
+    assert!(body.get("id").is_none());
+    assert!(!body.to_string().contains("it021-wecom-token"));
 
     add_fake(&service, "fake-sent", b"ok").await;
     let body = test_one(&service, &pair, "fake-sent").await;
+    assert_eq!(body["name"], "fake-sent");
     assert_eq!(body["outcome"], "sent");
     assert!(!body.to_string().contains("SKV_ALARM_"));
 
-    for (id, config, reason) in [
+    for (name, config, reason) in [
         ("fake-timeout", b"timeout".as_slice(), "timeout"),
         ("fake-transport", b"transport".as_slice(), "transport"),
         ("fake-transient", b"transient".as_slice(), "transient"),
@@ -406,15 +432,11 @@ async fn t002_single_channel_test_reports_outcome() {
             b"invalid_configuration".as_slice(),
             "invalid_configuration",
         ),
-        (
-            "fake-missing",
-            b"missing_credential".as_slice(),
-            "missing_credential",
-        ),
         ("fake-rejected", b"rejected".as_slice(), "rejected"),
     ] {
-        add_fake(&service, id, config).await;
-        let body = test_one(&service, &pair, id).await;
+        add_fake(&service, name, config).await;
+        let body = test_one(&service, &pair, name).await;
+        assert_eq!(body["name"], name);
         assert_eq!(body["outcome"], "failed");
         assert_eq!(body["reason"], reason);
     }
@@ -436,32 +458,28 @@ async fn t003_all_enabled_channels_test_isolates_failures() {
     add_fake(&service, "fake-sent", b"ok").await;
     add_fake(&service, "fake-fail", b"fail").await;
     assert_eq!(
-        create(
-            &service,
-            &pair,
-            webhook_body("paused", "Paused", "wecom", WEBHOOK_REF)
-        )
-        .await
-        .0,
+        create(&service, &pair, webhook_body("Paused", "wecom", WECOM_URL))
+            .await
+            .0,
         StatusCode::OK
     );
-    assert_eq!(toggle(&service, &pair, "paused", false).await.0, StatusCode::OK);
+    assert_eq!(toggle(&service, &pair, "Paused", false).await.0, StatusCode::OK);
 
     let body = test_all(&service, &pair).await;
     let entries = body["channels"].as_array().unwrap();
     assert_eq!(entries.len(), 2);
     assert!(
-        entries.iter().all(|entry| entry["id"] != "paused"),
+        entries.iter().all(|entry| entry["name"] != "Paused"),
         "paused channel must not be attempted: {body}"
     );
     let sent = entries
         .iter()
-        .find(|entry| entry["id"] == "fake-sent")
+        .find(|entry| entry["name"] == "fake-sent")
         .unwrap();
     assert_eq!(sent["outcome"], "sent");
     let failed = entries
         .iter()
-        .find(|entry| entry["id"] == "fake-fail")
+        .find(|entry| entry["name"] == "fake-fail")
         .unwrap();
     assert_eq!(failed["outcome"], "failed");
     assert_eq!(failed["reason"], "rejected");
@@ -530,16 +548,12 @@ async fn t004_admin_access_and_audit_boundary() {
     }
 
     assert_eq!(
-        create(
-            &service,
-            &pair,
-            webhook_body("alpha", "Alpha", "wecom", WEBHOOK_REF)
-        )
-        .await
-        .0,
+        create(&service, &pair, webhook_body("Alpha", "wecom", WECOM_URL))
+            .await
+            .0,
         StatusCode::OK
     );
-    assert_eq!(toggle(&service, &pair, "alpha", false).await.0, StatusCode::OK);
+    assert_eq!(toggle(&service, &pair, "Alpha", false).await.0, StatusCode::OK);
 
     let audit = service.storage.audit.get().unwrap().clone();
     let page = audit
@@ -551,7 +565,7 @@ async fn t004_admin_access_and_audit_boundary() {
         })
         .await
         .unwrap();
-    let expected = AlarmId::new("alpha").unwrap();
+    let expected = ChannelName::new("Alpha").unwrap();
     assert!(page.entries.iter().any(|entry| {
         entry.object.as_ref() == Some(&AuditObject::AlarmChannel(expected.clone()))
     }));
@@ -572,7 +586,7 @@ async fn t004_admin_access_and_audit_boundary() {
             .as_array()
             .unwrap()
             .iter()
-            .all(|entry| entry["id"] != "ghost")
+            .all(|entry| entry["name"] != "ghost")
     );
 
     // A committed change with an unavailable audit log reports completion.
@@ -583,14 +597,15 @@ async fn t004_admin_access_and_audit_boundary() {
     let (status, body) = create(
         &service,
         &pair,
-        webhook_body("audit-fail", "Audit Fail", "wecom", WEBHOOK_REF),
+        webhook_body("Audit Fail", "wecom", WECOM_URL),
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["operation_completed"], true);
-    assert_eq!(body["id"], "audit-fail");
+    assert_eq!(body["name"], "Audit Fail");
+    assert!(body.get("id").is_none());
     assert_eq!(
-        channel(&list(&service, &pair).await, "audit-fail")["state"],
+        channel(&list(&service, &pair).await, "Audit Fail")["state"],
         "enabled"
     );
 
@@ -602,7 +617,7 @@ async fn t004_admin_access_and_audit_boundary() {
         (
             "POST",
             channels_url(&cold),
-            webhook_body("cold", "Cold", "wecom", WEBHOOK_REF),
+            webhook_body("Cold", "wecom", WECOM_URL),
         ),
         ("PATCH", detail_url(&cold, "ghost"), json!({"enabled": false})),
         ("POST", test_url(&cold, "ghost"), json!(null)),
@@ -633,31 +648,34 @@ async fn t005_channel_creation_and_validation() {
     let pair = service.login(true).await;
 
     for body in [
-        webhook_body("wecom", "WeCom", "wecom", WEBHOOK_REF),
-        webhook_body("feishu", "Feishu", "feishu_lark", WEBHOOK_REF),
-        email_body("mail", "Mail"),
+        webhook_body("WeCom", "wecom", WECOM_URL),
+        webhook_body("Feishu", "feishu_lark", FEISHU_URL),
+        email_body("Mail"),
     ] {
-        assert_eq!(create(&service, &pair, body).await.0, StatusCode::OK);
+        let (status, created) = create(&service, &pair, body).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(created["state"], "enabled");
+        assert!(created.get("id").is_none());
     }
     let page = list(&service, &pair).await;
-    for id in ["wecom", "feishu", "mail"] {
-        assert_eq!(channel(&page, id)["state"], "enabled");
+    for name in ["WeCom", "Feishu", "Mail"] {
+        assert_eq!(channel(&page, name)["state"], "enabled");
     }
     assert_eq!(page["summary"]["total"], 3);
 
     let (status, _) = create(
         &service,
         &pair,
-        webhook_body("wecom", "Replaced", "wecom", WEBHOOK_REF),
+        webhook_body("WeCom", "wecom", WECOM_URL),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
-    assert_eq!(channel(&list(&service, &pair).await, "wecom")["name"], "WeCom");
+    assert_eq!(channel(&list(&service, &pair).await, "WeCom")["kind"], "wecom");
 
     let (status, _) = create(
         &service,
         &pair,
-        webhook_body("syslog", "Syslog", "syslog", WEBHOOK_REF),
+        webhook_body("Syslog", "syslog", WECOM_URL),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -665,47 +683,446 @@ async fn t005_channel_creation_and_validation() {
     let (status, _) = create(
         &service,
         &pair,
-        webhook_body("plain", "Plain", "wecom", "https://example.com/hook"),
+        webhook_body("Plain", "wecom", "https://example.com/hook"),
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 
-    let (status, _) = create(
-        &service,
-        &pair,
-        json!({
-            "id": "mail-broken",
-            "name": "Mail Broken",
-            "type": "email",
-            "config": {
-                "host": "smtp.example.com",
-                "port": 465,
-                "from": "alerts@example.com",
-                "recipients": [],
-                "credentials": EMAIL_REF,
-            },
-        }),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let mut broken_email = email_body("Mail Broken");
+    broken_email["config"]["recipients"] = json!([]);
+    assert_eq!(
+        create(&service, &pair, broken_email).await.0,
+        StatusCode::BAD_REQUEST
+    );
 
     let service = restart(service).await;
     let pair = service.login(true).await;
     let page = list(&service, &pair).await;
     assert_eq!(page["summary"]["total"], 3);
-    for id in ["wecom", "feishu", "mail"] {
-        assert_eq!(channel(&page, id)["state"], "enabled");
+    for name in ["WeCom", "Feishu", "Mail"] {
+        assert_eq!(channel(&page, name)["state"], "enabled");
     }
+}
+
+#[tokio::test]
+async fn t006_direct_names_paths_pagination_and_restore() {
+    let service = Service::start(12, true).await;
+    let pair = service.login(true).await;
+    let first_name = "alpha 通知";
+    let second_name = "beta 通知";
+    let (status, created) = create(
+        &service,
+        &pair,
+        webhook_body(first_name, "wecom", WECOM_URL),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["name"], first_name);
+    assert_eq!(created["kind"], "wecom");
+    assert_eq!(created["state"], "enabled");
+    assert!(created.get("id").is_none());
+
+    let (status, created) = create(
+        &service,
+        &pair,
+        webhook_body(second_name, "feishu_lark", FEISHU_URL),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["name"], second_name);
+    assert!(created.get("id").is_none());
+
+    let (status, created) = create(&service, &pair, email_body("email 通知")).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["name"], "email 通知");
+    let rendered_created = created.to_string();
+    assert!(!rendered_created.contains("synthetic-user"));
+    assert!(!rendered_created.contains("synthetic-smtp-password"));
+
+    let page = list_query(&service, &pair, "limit=1").await;
+    let entries = page["channels"].as_array().unwrap();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0]["name"], first_name);
+    assert!(entries[0].get("id").is_none());
+    assert_eq!(page["next_cursor"], first_name);
+
+    let next_page = list_cursor(&service, &pair, page["next_cursor"].as_str().unwrap(), 1).await;
+    assert_eq!(next_page["channels"][0]["name"], second_name);
+    assert_eq!(next_page["next_cursor"], second_name);
+    let last_page =
+        list_cursor(&service, &pair, next_page["next_cursor"].as_str().unwrap(), 1).await;
+    assert_eq!(last_page["channels"][0]["name"], "email 通知");
+    assert!(last_page["next_cursor"].is_null());
+
+    let (status, body) = toggle(&service, &pair, first_name, false).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["name"], first_name);
+    assert_eq!(body["state"], "paused");
+    assert!(body.get("id").is_none());
+    let paused_test = test_one(&service, &pair, first_name).await;
+    assert_eq!(paused_test["name"], first_name);
+    assert_eq!(paused_test["outcome"], "skipped_paused");
+
+    add_fake(&service, "fake-sent", b"ok").await;
+    let sent = test_one(&service, &pair, "fake-sent").await;
+    assert_eq!(sent["name"], "fake-sent");
+    assert_eq!(sent["outcome"], "sent");
+    assert!(sent.get("id").is_none());
+
+    let service = restart(service).await;
+    let pair = service.login(true).await;
+    let page = list(&service, &pair).await;
+    assert_eq!(page["summary"]["total"], 4);
+    assert_eq!(page["summary"]["paused"], 1);
+    assert_eq!(page["summary"]["enabled"], 3);
+    assert_eq!(channel(&page, first_name)["state"], "paused");
+    assert_eq!(channel(&page, second_name)["state"], "enabled");
+    assert_eq!(channel(&page, "email 通知")["state"], "enabled");
+    assert_eq!(channel(&page, "fake-sent")["state"], "enabled");
+    let rendered = page.to_string();
+    for sensitive in [
+        "it021-wecom-token",
+        "it021-feishu-token",
+        "synthetic-user",
+        "synthetic-smtp-password",
+        "\"id\"",
+    ] {
+        assert!(!rendered.contains(sensitive), "leak: {sensitive}");
+    }
+}
+
+#[tokio::test]
+async fn t007_validation_duplicates_and_privacy_boundaries() {
+    let service = Service::start(14, true).await;
+    let pair = service.login(true).await;
+    assert_eq!(
+        create(&service, &pair, webhook_body("Alpha", "wecom", WECOM_URL))
+            .await
+            .0,
+        StatusCode::OK
+    );
+    let audit = service.storage.audit.get().unwrap().clone();
+    let audit_count = || async {
+        audit
+            .query(AuditQuery {
+                actor: None,
+                action: Some(AuditAction::AlarmChannelChanged),
+                before_seq: None,
+                limit: 200,
+            })
+            .await
+            .unwrap()
+            .entries
+            .len()
+    };
+    assert_eq!(audit_count().await, 1);
+
+    let long_name = "a".repeat(129);
+    for name in ["", "   ", ".", "..", "a/b", "a\\b", "bad\nname", &long_name] {
+        let (status, body) = create(
+            &service,
+            &pair,
+            webhook_body(name, "wecom", WECOM_URL),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "name {name:?}: {body}");
+    }
+
+    let old_credentials = json!({
+        "name": "old-credentials",
+        "type": "email",
+        "config": {
+            "host": "smtp.example.com",
+            "port": 465,
+            "from": "alerts@example.com",
+            "recipients": ["ops@example.com"],
+            "credentials": "SKV_ALARM_IT021_SMTP",
+        },
+    });
+    let mut empty_username = email_body("empty-username");
+    empty_username["config"]["username"] = json!("");
+    let mut empty_password = email_body("empty-password");
+    empty_password["config"]["password"] = json!("");
+    let mut missing_username = email_body("missing-username");
+    missing_username["config"]
+        .as_object_mut()
+        .unwrap()
+        .remove("username");
+    let invalid_bodies = [
+        (
+            "explicit-id",
+            json!({
+                "id": "legacy-id",
+                "name": "explicit-id",
+                "type": "wecom",
+                "config": {"webhook": WECOM_URL},
+            }),
+        ),
+        ("env-ref", webhook_body("env-ref", "wecom", "SKV_ALARM_IT021_WEBHOOK")),
+        ("http", webhook_body("http", "wecom", "http://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x")),
+        (
+            "wrong-host",
+            webhook_body("wrong-host", "wecom", "https://example.test/cgi-bin/webhook/send?key=x"),
+        ),
+        (
+            "wrong-query",
+            webhook_body(
+                "wrong-query",
+                "wecom",
+                "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=x&extra=1",
+            ),
+        ),
+        ("mismatched-url", webhook_body("mismatched-url", "wecom", FEISHU_URL)),
+        (
+            "feishu-env",
+            webhook_body("feishu-env", "feishu_lark", "SKV_ALARM_IT021_FEISHU"),
+        ),
+        ("unknown-type", webhook_body("unknown-type", "syslog", WECOM_URL)),
+        ("old-credentials", old_credentials),
+        ("empty-username", empty_username),
+        ("empty-password", empty_password),
+        ("missing-username", missing_username),
+        (
+            "unknown-field",
+            json!({
+                "name": "unknown-field",
+                "type": "wecom",
+                "config": {"webhook": WECOM_URL},
+                "extra": true,
+            }),
+        ),
+    ];
+    for (label, body) in invalid_bodies {
+        let (status, response) = create(&service, &pair, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {response}");
+        let rendered = response.to_string();
+        for sensitive in [
+            "it021-wecom-token",
+            "it021-feishu-token",
+            "synthetic-user",
+            "synthetic-smtp-password",
+            "\"id\"",
+        ] {
+            assert!(!rendered.contains(sensitive), "{label} leak: {sensitive}");
+        }
+    }
+    assert_eq!(audit_count().await, 1, "rejected creates must not audit");
+
+    let (status, _) = create(&service, &pair, webhook_body("Alpha", "wecom", WECOM_URL)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(audit_count().await, 1, "duplicate create must not audit");
+
+    let bad_percent = format!("{}/api/admin/v1/alarms/channels/%ZZ", service.url);
+    assert_eq!(
+        service
+            .client
+            .patch(&bad_percent)
+            .bearer_auth(access(&pair))
+            .json(&json!({"enabled": false}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    for invalid_segment in ["%2F", "%5C", "%00"] {
+        let invalid = format!(
+            "{}/api/admin/v1/alarms/channels/{invalid_segment}",
+            service.url
+        );
+        assert_eq!(
+            service
+                .client
+                .patch(&invalid)
+                .bearer_auth(access(&pair))
+                .json(&json!({"enabled": false}))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::BAD_REQUEST,
+            "{invalid_segment}"
+        );
+    }
+    let missing = format!(
+        "{}/api/admin/v1/alarms/channels/{}",
+        service.url,
+        encoded_component("missing name")
+    );
+    assert_eq!(
+        service
+            .client
+            .patch(&missing)
+            .bearer_auth(access(&pair))
+            .json(&json!({"enabled": false}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let page = list(&service, &pair).await;
+    assert_eq!(page["summary"]["total"], 1);
+    let rendered = page.to_string();
+    for sensitive in ["it021-wecom-token", "synthetic-user", "synthetic-smtp-password"] {
+        assert!(!rendered.contains(sensitive));
+    }
+
+    sqlx::query(
+        "INSERT INTO skv_alarm_service_v1 (name, kind, config, enabled)
+         VALUES ('Legacy Env', 'wecom', ?, 1)",
+    )
+    .bind(&br#"{"webhook":"SKV_ALARM_LEGACY"}"#[..])
+    .execute(&service.storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        AlarmManager::open(service.storage.pool.clone()).await.err(),
+        Some(AlarmManagerError::InvalidConfig)
+    );
+    let stored: Vec<u8> = sqlx::query_scalar(
+        "SELECT config FROM skv_alarm_service_v1 WHERE name = 'Legacy Env'",
+    )
+    .fetch_one(&service.storage.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored.as_slice(), &br#"{"webhook":"SKV_ALARM_LEGACY"}"#[..]);
+}
+
+#[tokio::test]
+async fn t008_feishu_secret_creation_and_validation() {
+    let service = Service::start(16, true).await;
+    let pair = service.login(true).await;
+    let secret = "it021-feishu-signing-secret";
+    let (status, created) = create(
+        &service,
+        &pair,
+        feishu_body("Feishu Signed", Some(&format!("  {secret}  "))),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(created["name"], "Feishu Signed");
+    assert_eq!(created["kind"], "feishu_lark");
+    assert_eq!(created["state"], "enabled");
+    assert!(created.get("id").is_none());
+    let rendered_created = created.to_string();
+    assert!(!rendered_created.contains(secret));
+    assert!(!rendered_created.contains("it021-feishu-token"));
+
+    let stored: Vec<u8> = sqlx::query_scalar(
+        "SELECT config FROM skv_alarm_service_v1 WHERE name = 'Feishu Signed'",
+    )
+    .fetch_one(&service.storage.pool)
+    .await
+    .unwrap();
+    let stored: Value = serde_json::from_slice(&stored).unwrap();
+    assert_eq!(stored["webhook"], FEISHU_URL);
+    assert_eq!(stored["secret"], secret);
+
+    let audit = service.storage.audit.get().unwrap().clone();
+    let audit_count = || async {
+        audit
+            .query(AuditQuery {
+                actor: None,
+                action: Some(AuditAction::AlarmChannelChanged),
+                before_seq: None,
+                limit: 200,
+            })
+            .await
+            .unwrap()
+            .entries
+            .len()
+    };
+    assert_eq!(audit_count().await, 1);
+    let entries = audit
+        .query(AuditQuery {
+            actor: None,
+            action: Some(AuditAction::AlarmChannelChanged),
+            before_seq: None,
+            limit: 200,
+        })
+        .await
+        .unwrap()
+        .entries;
+    assert!(entries.iter().any(|entry| {
+        entry.object.as_ref()
+            == Some(&AuditObject::AlarmChannel(
+                ChannelName::new("Feishu Signed").unwrap(),
+            ))
+    }));
+    for entry in &entries {
+        let rendered = format!("{entry:?}");
+        assert!(!rendered.contains(secret));
+        assert!(!rendered.contains("it021-feishu-token"));
+    }
+
+    let long_secret = "s".repeat(257);
+    let invalid_bodies = [
+        ("empty-secret", feishu_body("Empty Secret", Some(""))),
+        ("blank-secret", feishu_body("Blank Secret", Some("   "))),
+        (
+            "control-secret",
+            feishu_body("Control Secret", Some("bad\nsecret")),
+        ),
+        (
+            "long-secret",
+            feishu_body("Long Secret", Some(&long_secret)),
+        ),
+        (
+            "wecom-secret",
+            json!({
+                "name": "WeCom Secret",
+                "type": "wecom",
+                "config": {"webhook": WECOM_URL, "secret": "unexpected"},
+            }),
+        ),
+        (
+            "feishu-unknown-field",
+            json!({
+                "name": "Feishu Unknown",
+                "type": "feishu_lark",
+                "config": {"webhook": FEISHU_URL, "secret": secret, "extra": true},
+            }),
+        ),
+    ];
+    for (label, body) in invalid_bodies {
+        let (status, response) = create(&service, &pair, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{label}: {response}");
+        let rendered = response.to_string();
+        for sensitive in [secret, "it021-feishu-token", "unexpected"] {
+            assert!(!rendered.contains(sensitive), "{label} leak: {sensitive}");
+        }
+    }
+    let page = list(&service, &pair).await;
+    assert_eq!(page["summary"]["total"], 1);
+    let rendered = page.to_string();
+    assert!(!rendered.contains(secret));
+    assert!(!rendered.contains("it021-feishu-token"));
+    assert_eq!(audit_count().await, 1, "rejected creates must not audit");
+
+    let service = restart(service).await;
+    let pair = service.login(true).await;
+    let page = list(&service, &pair).await;
+    assert_eq!(page["summary"]["total"], 1);
+    assert_eq!(page["summary"]["enabled"], 1);
+    assert_eq!(channel(&page, "Feishu Signed")["kind"], "feishu_lark");
+    assert_eq!(channel(&page, "Feishu Signed")["state"], "enabled");
+    let rendered = page.to_string();
+    assert!(!rendered.contains(secret));
+    assert!(!rendered.contains("it021-feishu-token"));
 }
 
 #[tokio::test]
 async fn fix025_concurrent_toggle_audits_only_changes() {
     let service = Service::start(8, true).await;
     let pair = service.login(true).await;
-    let id = "audit025";
-    assert_eq!(create(&service, &pair, webhook_body(id, "Example", "wecom", WEBHOOK_REF)).await.0,
-        StatusCode::OK);
-    let pause = || toggle(&service, &pair, id, false);
+    let name = "audit025";
+    assert_eq!(
+        create(&service, &pair, webhook_body(name, "wecom", WECOM_URL)).await.0,
+        StatusCode::OK
+    );
+    let pause = || toggle(&service, &pair, name, false);
     let (first, second, third) = tokio::join!(pause(), pause(), pause());
     for (status, body) in [first, second, third, pause().await] {
         assert_eq!(status, StatusCode::OK);
@@ -719,12 +1136,13 @@ async fn fix025_concurrent_toggle_audits_only_changes() {
         }).await.unwrap().entries.len()
     };
     assert_eq!(count().await, 2, "one create and one pause");
-    assert_eq!(toggle(&service, &pair, id, true).await.0, StatusCode::OK);
+    assert_eq!(toggle(&service, &pair, name, true).await.0, StatusCode::OK);
     assert_eq!(count().await, 3, "one resume");
     sqlx::query("DROP TABLE skv_audit_events").execute(&service.storage.pool).await.unwrap();
     let (status, body) = pause().await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["operation_completed"], true);
-    assert_eq!(body["id"], id);
+    assert_eq!(body["name"], name);
+    assert!(body.get("id").is_none());
     assert_eq!(pause().await.0, StatusCode::OK, "retry should be a no-op");
 }

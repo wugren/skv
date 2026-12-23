@@ -1,5 +1,7 @@
 use super::*;
 
+mod notifications;
+
 async fn versions(pool: &SqlitePool) -> (i64, i64, i64) {
     (
         sqlx::query_scalar("PRAGMA application_id")

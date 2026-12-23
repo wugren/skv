@@ -89,16 +89,15 @@ async fn t002_overview_aggregates_states_and_pending() {
     manager.disable(ids[2]).await.unwrap();
     manager.revoke(ids[3]).await.unwrap();
 
-    for (id, name) in [("ch-on", "Enabled"), ("ch-off", "Paused")] {
+    for name in ["Enabled", "Paused"] {
         let res = service
             .client
             .post(format!("{}{BASE}/alarms/channels", service.url))
             .bearer_auth(access(&pair))
             .json(&json!({
-                "id": id,
                 "name": name,
                 "type": "wecom",
-                "config": {"webhook": "SKV_ALARM_OVERVIEW_TEST"},
+                "config": {"webhook": "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=overview-test"},
             }))
             .send()
             .await
@@ -107,7 +106,7 @@ async fn t002_overview_aggregates_states_and_pending() {
     }
     let res = service
         .client
-        .patch(format!("{}{BASE}/alarms/channels/ch-off", service.url))
+        .patch(format!("{}{BASE}/alarms/channels/Paused", service.url))
         .bearer_auth(access(&pair))
         .json(&json!({"enabled": false}))
         .send()

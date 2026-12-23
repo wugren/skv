@@ -21,6 +21,7 @@ mod admin_api;
 mod agent_api;
 mod audit;
 mod console;
+mod notification;
 mod transport_http;
 #[cfg(test)]
 mod config_tests;

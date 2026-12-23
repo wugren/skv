@@ -24,6 +24,7 @@ use crate::{
     },
     key_management::{KeyError, KeyId, VaultAccessError, VaultSession},
     logging::CredentialUsage,
+    notification::NotificationSetting,
     storage::{ServiceStorage, SharedAudit, report_storage_error},
 };
 
@@ -212,6 +213,10 @@ struct IssueBody {
     device_id: Option<String>,
     #[serde(default)]
     rate_limit: Option<u32>,
+    #[serde(default, deserialize_with = "present")]
+    notify_on_sign: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "present")]
+    notify_channels: Option<Option<Vec<String>>>,
 }
 
 // An externally tagged variant requires a single field and rejects duplicate IDs.
@@ -240,6 +245,10 @@ struct EditBody {
     device_id: Option<Option<String>>,
     #[serde(default, deserialize_with = "present")]
     rate_limit: Option<Option<u32>>,
+    #[serde(default, deserialize_with = "present")]
+    notify_on_sign: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "present")]
+    notify_channels: Option<Option<Vec<String>>>,
 }
 
 fn status_name(status: CredentialStatus) -> &'static str {
@@ -279,6 +288,9 @@ fn credential_json(
         "allowed_cidrs": info.policy.allowed_cidrs.iter().map(ToString::to_string).collect::<Vec<_>>(),
         "device_id": info.policy.device_id,
         "rate_limit": info.policy.rate_limit,
+        "notify_on_sign": info.policy.notify.enabled,
+        "notify_channels": info.policy.notify.channels.iter()
+            .map(|channel| channel.as_str()).collect::<Vec<_>>(),
         "last_used_at_ms": if stats_available {
             usage.and_then(|value| value.last_used_at_ms)
         } else {
@@ -526,6 +538,20 @@ async fn issue(
         .into_iter()
         .map(|text| text.parse::<SourceNet>().map_err(|_| failure(StatusCode::BAD_REQUEST)))
         .collect::<Result<Vec<_>, _>>()?;
+    let notify_on_sign = match body.notify_on_sign {
+        None => false,
+        Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
+        Some(Some(value)) => value,
+    };
+    let notify_channels = match body.notify_channels {
+        None => Vec::new(),
+        Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
+        Some(Some(raw)) => {
+            let channels = super::notifications::parse_channels(raw)?;
+            super::notifications::validate_channels_exist(storage.as_ref(), &channels).await?;
+            channels
+        }
+    };
     let client_id = random_client_id().map_err(|error| failure(status(error)))?;
     let request = IssueRequest {
         client_id,
@@ -539,6 +565,10 @@ async fn issue(
             allowed_cidrs,
             device_id: body.device_id,
             rate_limit: body.rate_limit,
+            notify: NotificationSetting {
+                enabled: notify_on_sign,
+                channels: notify_channels,
+            },
         },
     };
     let manager = manager(storage.as_ref()).await?;
@@ -596,6 +626,8 @@ async fn edit(
         && body.allowed_cidrs.is_none()
         && body.device_id.is_none()
         && body.rate_limit.is_none()
+        && body.notify_on_sign.is_none()
+        && body.notify_channels.is_none()
     {
         return Err(failure(StatusCode::BAD_REQUEST));
     }
@@ -651,6 +683,20 @@ async fn edit(
                 .collect::<Result<Vec<_>, _>>()?,
         ),
     };
+    let notify_on_sign = match body.notify_on_sign {
+        None => None,
+        Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
+        Some(Some(value)) => Some(value),
+    };
+    let notify_channels = match body.notify_channels {
+        None => None,
+        Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
+        Some(Some(raw)) => {
+            let channels = super::notifications::parse_channels(raw)?;
+            super::notifications::validate_channels_exist(storage.as_ref(), &channels).await?;
+            Some(channels)
+        }
+    };
     let (now_secs, _) = clock()?;
     let edit = CredentialEdit {
         label,
@@ -661,6 +707,8 @@ async fn edit(
         allowed_cidrs,
         device_id: body.device_id,
         rate_limit: body.rate_limit,
+        notify_on_sign,
+        notify_channels,
     };
     let manager = manager(storage.as_ref()).await?;
     let info = manager

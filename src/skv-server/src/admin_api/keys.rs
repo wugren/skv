@@ -24,6 +24,7 @@ use crate::{
         KeyAlgorithm, KeyError, KeyId, KeyInfo, MAX_COMMENT, MAX_PURPOSE,
         NewManagedKeyMetadata, VaultAccessError, VaultSession, VaultState,
     },
+    notification::{NotificationError, NotificationSetting, SettingPatch},
     storage::{ServiceStorage, SharedAudit, report_storage_error},
 };
 
@@ -224,7 +225,12 @@ fn matches(key: &KeyInfo, filter: &Filter, now: u64) -> bool {
     true
 }
 
-fn key_json(key: &KeyInfo, today_signatures: Option<i64>, now: u64) -> Value {
+fn key_json(
+    key: &KeyInfo,
+    today_signatures: Option<i64>,
+    now: u64,
+    notify: &NotificationSetting,
+) -> Value {
     json!({
         "key_id": key.id.to_hex(),
         "alias": key.alias.clone(),
@@ -237,7 +243,16 @@ fn key_json(key: &KeyInfo, today_signatures: Option<i64>, now: u64) -> Value {
         "expires_at": key.expires,
         "expired": key.expires.is_some_and(|deadline| now >= deadline),
         "today_signatures": today_signatures,
+        "notify_on_sign": notify.enabled,
+        "notify_channels": notify.channels.iter().map(|channel| channel.as_str()).collect::<Vec<_>>(),
     })
+}
+
+fn notify_failure(error: NotificationError) -> Failure {
+    match error {
+        NotificationError::InvalidConfig => failure(StatusCode::BAD_REQUEST),
+        _ => failure(StatusCode::SERVICE_UNAVAILABLE),
+    }
 }
 
 fn summary(keys: &[KeyInfo], now: u64) -> Value {
@@ -341,15 +356,26 @@ async fn list(
     }
     let more = selected.len() > filter.limit;
     let page = &selected[..selected.len().min(filter.limit)];
+    let store = storage
+        .notifications()
+        .await
+        .map_err(notify_failure)?;
+    let ids: Vec<KeyId> = page.iter().map(|key| key.id).collect();
+    let settings = store
+        .key_settings(&ids)
+        .await
+        .map_err(notify_failure)?;
     let entries: Vec<Value> = page
         .iter()
         .map(|key| {
+            let setting = settings.get(&key.id).cloned().unwrap_or_default();
             key_json(
                 key,
                 sign_counts
                     .as_ref()
                     .map(|counts| counts.get(&key.id.0).copied().unwrap_or(0)),
                 now_secs,
+                &setting,
             )
         })
         .collect();
@@ -386,12 +412,21 @@ async fn detail(
     })
     .await
     .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))??;
+    let store = storage
+        .notifications()
+        .await
+        .map_err(notify_failure)?;
+    let setting = store
+        .key_setting(key.id)
+        .await
+        .map_err(notify_failure)?;
     let (from_ms, to_ms) = today_window(now_ms);
     let (counts, _) = counts(storage.as_ref(), from_ms, to_ms).await;
     Ok(key_json(
         &key,
         counts.map(|counts| counts.get(&key.id.0).copied().unwrap_or(0)),
         now_secs,
+        &setting,
     ))
 }
 
@@ -453,7 +488,7 @@ async fn create(
     if !record_audit(&storage.audit, &identity, AuditAction::KeyCreated, key.id).await {
         return Err(completed_failure(&key.id.to_hex()));
     }
-    Ok(key_json(&key, Some(0), now_secs))
+    Ok(key_json(&key, Some(0), now_secs, &NotificationSetting::default()))
 }
 
 async fn delete(
@@ -477,11 +512,100 @@ async fn delete(
     })
     .await
     .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))??;
+    match storage.notifications().await {
+        Ok(store) => {
+            if store.delete_key_setting(id).await.is_err() {
+                report_storage_error("key notification cleanup failed");
+            }
+        }
+        Err(_) => report_storage_error("key notification cleanup unavailable"),
+    }
 
     if !record_audit(&storage.audit, &identity, AuditAction::KeyDestroyed, id).await {
         return Err(completed_failure(&id.to_hex()));
     }
     Ok(json!({"deleted": true, "key_id": id.to_hex()}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PatchKeyBody {
+    #[serde(default, deserialize_with = "present")]
+    notify_on_sign: Option<Option<bool>>,
+    #[serde(default, deserialize_with = "present")]
+    notify_channels: Option<Option<Vec<String>>>,
+}
+
+async fn patch(
+    mut request: HyperRequest,
+    auth: &AdminAuthenticator,
+    storage: &Arc<ServiceStorage>,
+    vault: &Arc<VaultSession>,
+) -> Result<Value, Failure> {
+    let identity = super::authenticate(&request, auth)
+        .await
+        .map_err(failure)?;
+    let id = request
+        .param("key_id")
+        .map_err(|_| failure(StatusCode::BAD_REQUEST))
+        .and_then(|raw| KeyId::parse_hex(raw).map_err(|_| failure(StatusCode::BAD_REQUEST)))?;
+    let body: PatchKeyBody = request
+        .body_json()
+        .await
+        .map_err(|_| failure(StatusCode::BAD_REQUEST))?;
+    if body.notify_on_sign.is_none() && body.notify_channels.is_none() {
+        return Err(failure(StatusCode::BAD_REQUEST));
+    }
+    let enabled = match body.notify_on_sign {
+        None => None,
+        Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
+        Some(Some(value)) => Some(value),
+    };
+    let channels = match body.notify_channels {
+        None => None,
+        Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
+        Some(Some(raw)) => {
+            let channels = super::notifications::parse_channels(raw)?;
+            super::notifications::validate_channels_exist(storage.as_ref(), &channels).await?;
+            Some(channels)
+        }
+    };
+    let session = vault.clone();
+    let key = tokio::task::spawn_blocking(move || {
+        session
+            .with_store(|store| store.get_key(id))
+            .map_err(access_failure)
+    })
+    .await
+    .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))??;
+    let store = storage
+        .notifications()
+        .await
+        .map_err(notify_failure)?;
+    let (notify, changed) = store
+        .update_key_setting(id, SettingPatch { enabled, channels })
+        .await
+        .map_err(notify_failure)?;
+    if changed
+        && !record_audit(
+            &storage.audit,
+            &identity,
+            AuditAction::KeyNotificationChanged,
+            id,
+        )
+        .await
+    {
+        return Err(completed_failure(&id.to_hex()));
+    }
+    let (now_secs, now_ms) = clock()?;
+    let (from_ms, to_ms) = today_window(now_ms);
+    let (counts, _) = counts(storage.as_ref(), from_ms, to_ms).await;
+    Ok(key_json(
+        &key,
+        counts.map(|counts| counts.get(&key.id.0).copied().unwrap_or(0)),
+        now_secs,
+        &notify,
+    ))
 }
 
 pub(super) fn register(
@@ -523,6 +647,17 @@ pub(super) fn register(
             let storage = storage.clone();
             let vault = vault.clone();
             async move { respond(create(request, &auth, &storage, &vault).await) }
+        });
+    }
+    {
+        let auth = auth.clone();
+        let storage = storage.clone();
+        let vault = vault.clone();
+        server.serve(detail_route, Method::PATCH, move |request| {
+            let auth = auth.clone();
+            let storage = storage.clone();
+            let vault = vault.clone();
+            async move { respond(patch(request, &auth, &storage, &vault).await) }
         });
     }
     {

@@ -6,6 +6,7 @@ pub(crate) use channel::Channel;
 mod client_credentials;
 mod keys;
 mod login;
+mod notifications;
 mod overview;
 mod query;
 mod sign_logs;
@@ -82,7 +83,7 @@ pub(crate) fn register(
     vault: Arc<VaultSession>,
     runtime: RuntimeInfo,
 ) -> Result<Channel, AdminAuthError> {
-    let listener = Arc::new(login::LoginAudit(storage.audit.clone()));
+    let listener = Arc::new(login::LoginAudit::new(storage.clone()));
     let auth = Arc::new(account::register_with_login_listener(server, config, limits, listener)?);
     register_routes(server, auth, storage, vault, runtime)
 }
@@ -95,7 +96,7 @@ pub(crate) fn register_app(
     vault: Arc<VaultSession>,
     runtime: RuntimeInfo,
 ) -> Result<(Channel, [u8; 65]), AdminAuthError> {
-    let listener = Arc::new(login::LoginAudit(storage.audit.clone()));
+    let listener = Arc::new(login::LoginAudit::new(storage.clone()));
     let auth = Arc::new(account::register_app(server, app, limits, listener)?);
     let pin = auth.proof_public_key();
     Ok((register_routes(server, auth, storage, vault, runtime)?, pin))
@@ -121,6 +122,7 @@ fn register_routes(
         runtime,
     );
     let channel = Channel::new(auth.clone(), storage.clone(), vault.clone())?;
+    notifications::register(server, auth.clone(), storage.clone());
     alarms::register(server, auth, storage.clone());
     crate::agent_api::register(server, storage, vault);
     Ok(channel)

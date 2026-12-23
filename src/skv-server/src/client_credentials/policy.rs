@@ -1,5 +1,6 @@
 use crate::key_management::KeyId;
-use std::collections::BTreeSet;
+use crate::notification::{MAX_NOTIFY_CHANNELS, NotificationSetting};
+use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::str::FromStr;
@@ -258,6 +259,7 @@ pub(crate) struct CredentialPolicy {
     pub(crate) allowed_cidrs: Vec<SourceNet>,
     pub(crate) device_id: Option<String>,
     pub(crate) rate_limit: Option<u32>,
+    pub(crate) notify: NotificationSetting,
 }
 
 impl Default for CredentialPolicy {
@@ -268,15 +270,20 @@ impl Default for CredentialPolicy {
             allowed_cidrs: Vec::new(),
             device_id: None,
             rate_limit: None,
+            notify: NotificationSetting::default(),
         }
     }
 }
 
 impl CredentialPolicy {
     pub(super) fn validate(&self) -> Result<()> {
+        let unique_channels: HashSet<_> = self.notify.channels.iter().collect();
         if self.device_id.as_ref().is_some_and(|id| id.trim().is_empty())
             || self.rate_limit == Some(0)
             || (self.scopes.contains(Scopes::SIGN_UNBOUND) && !self.scopes.contains(Scopes::SIGN))
+            || self.notify.channels.len() > MAX_NOTIFY_CHANNELS
+            || unique_channels.len() != self.notify.channels.len()
+            || (self.notify.enabled && self.notify.channels.is_empty())
         {
             return Err(CredentialError::InvalidInput);
         }

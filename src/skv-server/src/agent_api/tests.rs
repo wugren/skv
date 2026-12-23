@@ -1,4 +1,5 @@
 mod http_cases;
+mod notifications;
 
 use std::collections::{BTreeSet, HashSet};
 use std::net::Ipv4Addr;
@@ -249,6 +250,7 @@ impl TestService {
             allowed_cidrs: cidrs.iter().map(|text| text.parse().unwrap()).collect(),
             device_id: None,
             rate_limit: None,
+            ..CredentialPolicy::default()
         };
         let issued = self
             .storage

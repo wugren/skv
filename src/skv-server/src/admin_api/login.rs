@@ -1,11 +1,15 @@
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use skv_server::account::{LoginEvent, LoginEventListener, LoginOutcome};
 use tokio::time::timeout;
 
 use crate::{
     audit::{AuditAction, AuditActor, AuditEvent, AuditObject},
-    storage::{SharedAudit, report_storage_error},
+    notification::{
+        LoginNotificationFacts, LoginNotificationOutcome, dispatch_login_notification,
+    },
+    storage::{ServiceStorage, report_storage_error},
 };
 
 #[cfg(test)]
@@ -13,12 +17,45 @@ mod tests;
 
 const WRITE_TIMEOUT: Duration = Duration::from_millis(500);
 
-pub(super) struct LoginAudit(pub(super) SharedAudit);
+pub(super) struct LoginAudit {
+    storage: Arc<ServiceStorage>,
+}
+
+impl LoginAudit {
+    pub(super) fn new(storage: Arc<ServiceStorage>) -> Self {
+        Self { storage }
+    }
+
+    fn spawn_notification(&self, facts: LoginNotificationFacts) {
+        let storage = self.storage.clone();
+        tokio::spawn(async move {
+            dispatch_login_notification(
+                storage.notifications.get(),
+                storage.alarms.get(),
+                facts,
+            )
+            .await;
+        });
+    }
+}
 
 #[async_trait::async_trait]
 impl LoginEventListener for LoginAudit {
     async fn on_login(&self, event: LoginEvent) {
         self.record(to_audit(event)).await;
+        let outcome = match event.outcome {
+            LoginOutcome::Succeeded { subject } => LoginNotificationOutcome::Succeeded {
+                subject: subject.to_owned(),
+            },
+            LoginOutcome::Failed => LoginNotificationOutcome::Failed,
+        };
+        if let Some(occurred_at_ms) = now_ms() {
+            self.spawn_notification(LoginNotificationFacts {
+                outcome,
+                source_ip: event.source_ip,
+                occurred_at_ms,
+            });
+        }
     }
 }
 
@@ -32,7 +69,25 @@ impl skv_server::account::AppLoginListener for LoginAudit {
         self.record(AuditEvent {
             actor, action, object: Some(AuditObject::ManagementAccount), source_ip,
         }).await;
+        let outcome = match operator {
+            Some(subject) => LoginNotificationOutcome::Succeeded {
+                subject: subject.to_owned(),
+            },
+            None => LoginNotificationOutcome::Failed,
+        };
+        if let Some(occurred_at_ms) = now_ms() {
+            self.spawn_notification(LoginNotificationFacts {
+                outcome,
+                source_ip,
+                occurred_at_ms,
+            });
+        }
     }
+}
+
+fn now_ms() -> Option<i64> {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH).ok()?;
+    i64::try_from(elapsed.as_millis()).ok()
 }
 
 impl LoginAudit {
@@ -42,7 +97,7 @@ impl LoginAudit {
         } else {
             sfo_log::warn!(target: "skv_server", "Administrator login failed");
         }
-        let Some(log) = self.0.get() else {
+        let Some(log) = self.storage.audit.get() else {
             report_storage_error("login audit unavailable");
             return;
         };

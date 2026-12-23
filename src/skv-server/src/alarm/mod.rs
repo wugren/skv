@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use sqlx::SqlitePool;
 
-pub(crate) use channels::{EmailAlarm, FeishuLarkAlarm, SecretRef, SmtpConfig, WeComAlarm};
+pub(crate) use channels::{EmailAlarm, FeishuLarkAlarm, SmtpConfig, WeComAlarm};
 pub(crate) use manager::{
     AlarmDelivery, AlarmInstanceSummary, AlarmLoader, AlarmManager, DeliveryOutcome,
 };
@@ -54,8 +54,42 @@ fn identifier(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
 }
 
-fn valid_name(value: &str) -> bool {
-    !value.trim().is_empty() && value.len() <= 128 && !value.chars().any(char::is_control)
+#[derive(Clone, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
+#[serde(try_from = "String", into = "String")]
+pub(crate) struct ChannelName(String);
+
+impl ChannelName {
+    pub(crate) fn new(value: impl Into<String>) -> Result<Self, AlarmManagerError> {
+        let value = value.into();
+        let trimmed = value.trim();
+        let valid = !trimmed.is_empty()
+            && trimmed.len() <= 128
+            && !trimmed.chars().any(char::is_control)
+            && !matches!(trimmed, "." | "..")
+            && !trimmed.contains('/')
+            && !trimmed.contains('\\');
+        valid
+            .then(|| Self(trimmed.to_owned()))
+            .ok_or(AlarmManagerError::InvalidConfig)
+    }
+
+    pub(crate) fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for ChannelName {
+    type Error = AlarmManagerError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        Self::new(value)
+    }
+}
+
+impl From<ChannelName> for String {
+    fn from(name: ChannelName) -> Self {
+        name.0
+    }
 }
 
 #[derive(Clone)]
@@ -65,6 +99,10 @@ pub(crate) struct AlarmMessage {
 }
 
 impl AlarmMessage {
+    pub(crate) fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self { title: title.into(), body: body.into() }
+    }
+
     pub(crate) fn title(&self) -> &str {
         &self.title
     }
@@ -83,7 +121,6 @@ impl AlarmMessage {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AlarmSendError {
-    MissingCredential,
     InvalidConfiguration,
     Timeout,
     Rejected,
@@ -124,7 +161,7 @@ pub(crate) enum AlarmState {
 
 pub(crate) enum AlarmTargets<'a> {
     AllEnabled,
-    Selected(&'a [AlarmId]),
+    Selected(&'a [ChannelName]),
 }
 
 #[async_trait]
@@ -133,8 +170,7 @@ pub(crate) trait AlarmService: Send + Sync {
     where
         Self: Sized;
 
-    fn id(&self) -> &AlarmId;
-    fn name(&self) -> &str;
+    fn name(&self) -> &ChannelName;
     fn kind(&self) -> &'static str;
 
     /// Stable, validated configuration. Secret values must stay out of the record.

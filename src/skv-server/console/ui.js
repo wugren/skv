@@ -546,7 +546,7 @@ export async function api(path, {method = 'GET', body} = {}) {
 
 function throwOperationError(status, data, method, path) {
   if (data?.operation_completed) {
-    const id = data.ak_id || data.key_id || data.id;
+    const id = data.ak_id || data.key_id || data.id || data.name;
     const missing = data.ak_id && (path.endsWith('/rotate') || path === '/client-credentials');
     const message = t("操作已生效，但审计记录未确认。") + (id ? t("对象 {0}。", id) : '') +
       (data.restored != null ? t("已恢复 {0} 项。", data.restored) : '') +
@@ -583,6 +583,33 @@ export const select = (name, options) => `<select name="${esc(name)}">${options.
   `<option value="${esc(v)}">${esc(t)}</option>`).join('')}</select>`;
 export const details = pairs => `<dl>${pairs.map(([k,v]) =>
   `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>`;
+
+export async function loadChannelOptions() {
+  const channels = [];
+  let cursor;
+  do {
+    const page = await api('/alarms/channels?limit=200' +
+      (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''));
+    for (const channel of page?.channels ?? []) channels.push(channel);
+    cursor = page?.next_cursor;
+  } while (cursor);
+  return channels;
+}
+
+export function channelCheckboxes(name, selected, channels) {
+  if (!channels.length) return `<p class="muted">${t("暂无可用告警通道，请先在报警端创建通道。")}</p>`;
+  const chosen = new Set(selected ?? []);
+  return `<div class="actions" role="group" aria-label="${esc(t("通知通道"))}">${channels.map(channel =>
+    `<label><input type="checkbox" name="${esc(name)}" value="${esc(channel.name)}" ${chosen.has(channel.name) ? 'checked' : ''}> ${esc(channel.name)}${channel.state === 'paused' ? ` (${t("已暂停")})` : ''}</label>`).join('')}</div>`;
+}
+
+export function selectedNotification(form, channels, toggleName) {
+  const enabled = Boolean(form.get(toggleName));
+  const chosen = new Set(form.getAll('notify_channels'));
+  const selected = channels.map(channel => channel.name).filter(name => chosen.has(name));
+  if (enabled && !selected.length) throw new Error(t("开启通知时请至少选择一个通道"));
+  return {enabled, channels: selected};
+}
 
 export function localDateTime(ms) {
   const date = new Date(ms);

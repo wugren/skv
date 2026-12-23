@@ -2,7 +2,7 @@ use std::net::IpAddr;
 
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 
-use crate::alarm::AlarmId;
+use crate::alarm::{AlarmId, ChannelName};
 use crate::client_credentials::{AkId, ClientId, SourceNet};
 use crate::key_management::KeyId;
 
@@ -122,6 +122,8 @@ audit_actions! {
     DeviceTrustChanged => "device_trust_changed",
     AlarmRuleChanged => "alarm_rule_changed",
     AlarmChannelChanged => "alarm_channel_changed",
+    KeyNotificationChanged => "key_notification_changed",
+    AdminLoginNotificationChanged => "admin_login_notification_changed",
 }
 
 impl AuditAction {
@@ -153,7 +155,8 @@ impl AuditAction {
             | Self::KeyRevoked
             | Self::KeyDestroyed
             | Self::KeyLocked
-            | Self::KeyUnlocked => matches!(object, Some(AuditObject::Key(_))),
+            | Self::KeyUnlocked
+            | Self::KeyNotificationChanged => matches!(object, Some(AuditObject::Key(_))),
             Self::VaultBackup
             | Self::VaultRestore
             | Self::VaultLocked
@@ -168,6 +171,9 @@ impl AuditAction {
             }
             Self::AlarmRuleChanged => matches!(object, Some(AuditObject::AlarmRule(_))),
             Self::AlarmChannelChanged => matches!(object, Some(AuditObject::AlarmChannel(_))),
+            Self::AdminLoginNotificationChanged => {
+                matches!(object, Some(AuditObject::ManagementAccount))
+            }
         }
     }
 }
@@ -181,7 +187,7 @@ pub(crate) enum AuditObject {
     Key(KeyId),
     Device(AlarmId),
     AlarmRule(AlarmId),
-    AlarmChannel(AlarmId),
+    AlarmChannel(ChannelName),
 }
 
 impl AuditObject {
@@ -194,7 +200,7 @@ impl AuditObject {
             Self::Key(id) => format!("key:{}", URL_SAFE_NO_PAD.encode(id.0)),
             Self::Device(id) => format!("device:{}", id.as_str()),
             Self::AlarmRule(id) => format!("alarm_rule:{}", id.as_str()),
-            Self::AlarmChannel(id) => format!("alarm_channel:{}", id.as_str()),
+            Self::AlarmChannel(name) => format!("alarm_channel:{}", name.as_str()),
         }
     }
 
@@ -209,7 +215,9 @@ impl AuditObject {
             Some(("key", value)) => Ok(Self::Key(KeyId(decode_id(value)?))),
             Some(("device", value)) => Ok(Self::Device(alarm_id(value)?)),
             Some(("alarm_rule", value)) => Ok(Self::AlarmRule(alarm_id(value)?)),
-            Some(("alarm_channel", value)) => Ok(Self::AlarmChannel(alarm_id(value)?)),
+            Some(("alarm_channel", value)) => Ok(Self::AlarmChannel(
+                ChannelName::new(value).map_err(|_| AuditError::Storage)?,
+            )),
             None if encoded == "management_account" => Ok(Self::ManagementAccount),
             None if encoded == "vault" => Ok(Self::Vault),
             _ => Err(AuditError::Storage),

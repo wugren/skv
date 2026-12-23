@@ -13,7 +13,9 @@ pub(crate) use token::{IssuedCredential, parse_token, random_client_id};
 
 use self::policy::{Result, allows_source, expired};
 use self::storage::Record;
+use crate::alarm::ChannelName;
 use crate::key_management::KeyId;
+use crate::notification::NotificationSetting;
 use sqlx::SqlitePool;
 use std::collections::{BTreeSet, HashMap};
 use std::future::{Future, ready};
@@ -40,6 +42,8 @@ pub(crate) struct AuthenticatedCredential {
     device_id: Option<String>,
     scopes: Scopes,
     allowed_keys: AllowedKeys,
+    label: String,
+    notify: NotificationSetting,
 }
 
 impl AuthenticatedCredential {
@@ -51,6 +55,8 @@ impl AuthenticatedCredential {
     pub(crate) fn device_id(&self) -> Option<&str> { self.device_id.as_deref() }
     pub(crate) fn scopes(&self) -> Scopes { self.scopes }
     pub(crate) fn allowed_keys(&self) -> &AllowedKeys { &self.allowed_keys }
+    pub(crate) fn label(&self) -> &str { &self.label }
+    pub(crate) fn notify(&self) -> &NotificationSetting { &self.notify }
 }
 
 struct Authorization {
@@ -102,6 +108,8 @@ pub(crate) struct CredentialEdit {
     pub(crate) allowed_cidrs: Option<Vec<SourceNet>>,
     pub(crate) device_id: Option<Option<String>>,
     pub(crate) rate_limit: Option<Option<u32>>,
+    pub(crate) notify_on_sign: Option<bool>,
+    pub(crate) notify_channels: Option<Vec<ChannelName>>,
 }
 
 /// The service shares a single instance for each credential database.
@@ -279,6 +287,12 @@ impl ClientCredentialManager {
             }
             if let Some(rate_limit) = edit.rate_limit {
                 policy.rate_limit = rate_limit;
+            }
+            if let Some(enabled) = edit.notify_on_sign {
+                policy.notify.enabled = enabled;
+            }
+            if let Some(channels) = edit.notify_channels {
+                policy.notify.channels = channels;
             }
             policy.validate()?;
             row.info.policy = policy;
@@ -470,11 +484,13 @@ impl ClientCredentialManager {
         let now = self.now()?;
         match cache.get(&id) {
             Some(Entry::Ready(entry)) if entry.is_current(row.revision, now, source) => {
+                let info = row.info;
                 Ok(AuthenticatedCredential {
                     instance: Arc::clone(&self.instance), ak_id: id, revision: row.revision,
-                    expires_at: row.info.expires_at, source,
-                    client_id: row.info.client_id, device_id: row.info.policy.device_id,
-                    scopes: row.info.policy.scopes, allowed_keys: row.info.policy.allowed_keys,
+                    expires_at: info.expires_at, source,
+                    client_id: info.client_id, device_id: info.policy.device_id,
+                    scopes: info.policy.scopes, allowed_keys: info.policy.allowed_keys,
+                    label: info.label, notify: info.policy.notify,
                 })
             }
             _ => Err(CredentialError::Denied),

@@ -17,6 +17,7 @@ use crate::{
     audit::AuditLog,
     client_credentials::{self, ClientCredentialManager, CredentialError},
     logging::{self, LogStore},
+    notification::{NotificationError, NotificationStore},
 };
 
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub(crate) struct ServiceStorage {
     pub(crate) logs: OnceCell<LogStore>,
     pub(crate) alarms: OnceCell<AlarmManager>,
     pub(crate) policy: OnceCell<AlarmPolicy>,
+    pub(crate) notifications: OnceCell<NotificationStore>,
     clients: OnceCell<ClientCredentialManager>,
 }
 
@@ -57,6 +59,7 @@ impl ServiceStorage {
             logs: OnceCell::new(),
             alarms: OnceCell::new(),
             policy: OnceCell::new(),
+            notifications: OnceCell::new(),
             clients: OnceCell::new(),
         }
     }
@@ -90,7 +93,20 @@ impl ServiceStorage {
             .get_or_try_init(|| AlarmPolicy::open(self.pool.clone()))
             .await
             .map_err(|_| "could not initialize alarm policy")?;
+        self.notifications
+            .get_or_try_init(|| async {
+                NotificationStore::initialize_schema(&self.pool).await?;
+                NotificationStore::open(self.pool.clone()).await
+            })
+            .await
+            .map_err(|_| "could not initialize notification settings")?;
         Ok(())
+    }
+
+    pub(crate) async fn notifications(&self) -> Result<&NotificationStore, NotificationError> {
+        self.notifications
+            .get_or_try_init(|| NotificationStore::open(self.pool.clone()))
+            .await
     }
 
     pub(crate) async fn credentials(&self) -> Result<&ClientCredentialManager, CredentialError> {

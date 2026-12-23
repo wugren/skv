@@ -3,6 +3,7 @@ use super::policy::{
     CredentialState, Environment, Result, Scopes,
 };
 use crate::key_management::KeyId;
+use crate::notification::NotificationSetting;
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::SqliteRow;
 use sqlx::{Connection, Row, Sqlite, SqliteConnection, SqlitePool, Transaction};
@@ -12,7 +13,14 @@ const APPLICATION_ID: i64 = 0x534b_5643; // SKVC
 const SCHEMA_VERSION: i64 = 2;
 const SELECT: &str = "SELECT ak_id, client_id, environment, label, issued_by, issued_at,
     expires_at, rotated_at, revoked_at, state, scopes, all_keys, key_ids, allowed_cidrs,
-    device_id, rate_limit, secret_digest, auth_revision FROM skv_client_credentials";
+    device_id, rate_limit, notify_on_sign, notify_channels, secret_digest, auth_revision
+    FROM skv_client_credentials";
+const EXPECTED_COLUMNS: [&str; 20] = [
+    "ak_id", "client_id", "environment", "label", "issued_by", "issued_at", "expires_at",
+    "rotated_at", "revoked_at", "state", "scopes", "all_keys", "key_ids", "allowed_cidrs",
+    "device_id", "rate_limit", "notify_on_sign", "notify_channels", "secret_digest",
+    "auth_revision",
+];
 
 pub(super) struct Record {
     pub(super) info: ClientCredential,
@@ -56,18 +64,33 @@ async fn markers(db: &mut SqliteConnection) -> Result<(i64, i64)> {
     Ok((app, version))
 }
 
+async fn verify_columns(db: &mut SqliteConnection) -> Result<()> {
+    let rows = sqlx::query("PRAGMA table_info(skv_client_credentials)")
+        .fetch_all(&mut *db)
+        .await?;
+    let mut columns = Vec::with_capacity(rows.len());
+    for row in rows {
+        columns.push(row.try_get::<String, _>("name")?);
+    }
+    if columns.iter().map(String::as_str).eq(EXPECTED_COLUMNS.iter().copied()) {
+        Ok(())
+    } else {
+        Err(CredentialError::UnsupportedSchema)
+    }
+}
+
 pub(super) async fn require_schema(db: &mut SqliteConnection) -> Result<()> {
     if markers(&mut *db).await? != (APPLICATION_ID, SCHEMA_VERSION) {
         return Err(CredentialError::UnsupportedSchema);
     }
-    Ok(())
+    verify_columns(db).await
 }
 
 pub(super) async fn initialize(pool: &SqlitePool) -> Result<()> {
     let mut connection = write_connection(pool).await?;
     let mut tx = connection.begin().await?;
     match markers(&mut tx).await? {
-        (APPLICATION_ID, SCHEMA_VERSION) => {}
+        (APPLICATION_ID, SCHEMA_VERSION) => verify_columns(&mut tx).await?,
         (0, 0) => {
             let occupied: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema")
                 .fetch_one(&mut *tx).await?;
@@ -94,6 +117,8 @@ pub(super) async fn initialize(pool: &SqlitePool) -> Result<()> {
                    allowed_cidrs TEXT NOT NULL,
                    device_id TEXT,
                    rate_limit INTEGER CHECK(rate_limit BETWEEN 1 AND 4294967295),
+                   notify_on_sign INTEGER NOT NULL CHECK(notify_on_sign IN (0, 1)),
+                   notify_channels TEXT NOT NULL,
                    secret_digest BLOB,
                    auth_revision INTEGER NOT NULL CHECK(auth_revision >= 1),
                    CHECK((state = 2 AND revoked_at IS NOT NULL AND secret_digest IS NULL) OR
@@ -154,12 +179,23 @@ fn decode(row: SqliteRow) -> Result<Record> {
     };
     let rate_limit = row.try_get::<Option<i64>, _>("rate_limit")?
         .map(u32::try_from).transpose().map_err(|_| InvalidRecord)?;
+    let notify_enabled = match row.try_get::<i64, _>("notify_on_sign")? {
+        0 => false,
+        1 => true,
+        _ => return Err(InvalidRecord),
+    };
+    let notify_channels: String = row.try_get("notify_channels")?;
     let policy = CredentialPolicy {
         scopes: Scopes::from_bits(row.try_get("scopes")?)?,
         allowed_keys,
         allowed_cidrs,
         device_id: row.try_get("device_id")?,
         rate_limit,
+        notify: NotificationSetting {
+            enabled: notify_enabled,
+            channels: NotificationSetting::parse_channels_json(&notify_channels)
+                .map_err(|_| InvalidRecord)?,
+        },
     };
     policy.validate().map_err(|_| InvalidRecord)?;
     let environment = Environment::parse(row.try_get("environment")?)
@@ -211,22 +247,27 @@ fn state(value: CredentialState) -> i64 {
     }
 }
 
-fn encode_policy(value: &CredentialPolicy) -> (i64, Vec<u8>, String) {
+fn encode_policy(value: &CredentialPolicy) -> (i64, Vec<u8>, String, i64, String) {
     let cidrs = value.allowed_cidrs.iter().map(ToString::to_string).collect::<Vec<_>>().join(",");
-    match &value.allowed_keys {
-        AllowedKeys::Only(keys) => (0, keys.iter().flat_map(|key| key.0).collect(), cidrs),
-        AllowedKeys::All => (1, Vec::new(), cidrs),
-    }
+    let notify_enabled = i64::from(value.notify.enabled);
+    let notify_channels = NotificationSetting::channels_json(&value.notify.channels);
+    let (all_keys, key_ids) = match &value.allowed_keys {
+        AllowedKeys::Only(keys) => (0, keys.iter().flat_map(|key| key.0).collect()),
+        AllowedKeys::All => (1, Vec::new()),
+    };
+    (all_keys, key_ids, cidrs, notify_enabled, notify_channels)
 }
 
 pub(super) async fn insert(db: &mut SqliteConnection, row: &Record) -> Result<bool> {
     let info = &row.info;
-    let (all_keys, key_ids, cidrs) = encode_policy(&info.policy);
+    let (all_keys, key_ids, cidrs, notify_on_sign, notify_channels) =
+        encode_policy(&info.policy);
     let changed = sqlx::query(
         "INSERT INTO skv_client_credentials (ak_id, client_id, environment, label, issued_by,
            issued_at, expires_at, rotated_at, revoked_at, state, scopes, all_keys, key_ids,
-           allowed_cidrs, device_id, rate_limit, secret_digest, auth_revision)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           allowed_cidrs, device_id, rate_limit, notify_on_sign, notify_channels,
+           secret_digest, auth_revision)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(ak_id) DO NOTHING",
     )
     .bind(info.ak_id.0.as_slice()).bind(info.client_id.0.as_slice())
@@ -235,6 +276,7 @@ pub(super) async fn insert(db: &mut SqliteConnection, row: &Record) -> Result<bo
     .bind(info.rotated_at).bind(info.revoked_at).bind(state(info.state))
     .bind(info.policy.scopes.bits()).bind(all_keys).bind(key_ids).bind(cidrs)
     .bind(info.policy.device_id.as_deref()).bind(info.policy.rate_limit.map(i64::from))
+    .bind(notify_on_sign).bind(notify_channels)
     .bind(row.digest.as_ref().map(<[u8; 32]>::as_slice)).bind(row.revision)
     .execute(db).await?.rows_affected();
     Ok(changed == 1)
@@ -244,17 +286,20 @@ pub(super) async fn replace(
     db: &mut SqliteConnection, row: &Record, previous: i64,
 ) -> Result<()> {
     let info = &row.info;
-    let (all_keys, key_ids, cidrs) = encode_policy(&info.policy);
+    let (all_keys, key_ids, cidrs, notify_on_sign, notify_channels) =
+        encode_policy(&info.policy);
     let changed = sqlx::query(
         "UPDATE skv_client_credentials SET environment = ?, label = ?, expires_at = ?,
            rotated_at = ?, revoked_at = ?, state = ?, scopes = ?, all_keys = ?, key_ids = ?,
-           allowed_cidrs = ?, device_id = ?, rate_limit = ?, secret_digest = ?, auth_revision = ?
+           allowed_cidrs = ?, device_id = ?, rate_limit = ?, notify_on_sign = ?,
+           notify_channels = ?, secret_digest = ?, auth_revision = ?
          WHERE ak_id = ? AND auth_revision = ?",
     )
     .bind(info.environment.name()).bind(&info.label)
     .bind(info.expires_at).bind(info.rotated_at).bind(info.revoked_at).bind(state(info.state))
     .bind(info.policy.scopes.bits()).bind(all_keys).bind(key_ids).bind(cidrs)
     .bind(info.policy.device_id.as_deref()).bind(info.policy.rate_limit.map(i64::from))
+    .bind(notify_on_sign).bind(notify_channels)
     .bind(row.digest.as_ref().map(<[u8; 32]>::as_slice)).bind(row.revision)
     .bind(info.ak_id.0.as_slice()).bind(previous)
     .execute(db).await?.rows_affected();

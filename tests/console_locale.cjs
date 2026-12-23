@@ -89,8 +89,10 @@ async function serve(page, errors) {
           case '/sign-logs':
             return json({entries: []});
           case '/alarms/channels':
-            return json({channels: [{id: 'local', name: raw, kind: 'email', state: 'enabled'}],
+            return json({channels: [{name: raw, kind: 'email', state: 'enabled'}],
               summary: {enabled: 1, paused: 0, total: 1}});
+          case '/alarms/admin-login-notification':
+            return json({notify_on_login: false, notify_channels: []});
           case '/audit-events':
             if (failAudit) {
               failAudit = false;

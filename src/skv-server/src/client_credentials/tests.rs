@@ -29,6 +29,7 @@ mod unit {
             policy: CredentialPolicy {
                 scopes, allowed_keys, allowed_cidrs: vec!["192.0.2.0/24".parse().unwrap()],
                 device_id: Some("synthetic".into()), rate_limit: Some(123),
+                ..CredentialPolicy::default()
             },
         };
         let only = AllowedKeys::Only([previous].into_iter().collect());
@@ -187,6 +188,7 @@ mod unit {
                     allowed_cidrs: Vec::new(),
                     device_id: None,
                     rate_limit: None,
+                    ..CredentialPolicy::default()
                 },
             })
             .await
@@ -702,5 +704,157 @@ mod dv {
         manager.revoke(id).await.unwrap();
         assert_eq!(manager.enable(id).await.unwrap_err(), CredentialError::InvalidState);
         assert_eq!(login(&manager, &rotated, source).await.unwrap_err(), CredentialError::Denied);
+    }
+
+    #[tokio::test]
+    async fn unit_t001_credential_notify_schema_policy_and_legacy_rejection() {
+        use crate::alarm::ChannelName;
+        use crate::notification::NotificationSetting;
+
+        let f = Fixture::new().await;
+        let app: i64 = sqlx::query_scalar("PRAGMA application_id").fetch_one(&f.pool).await.unwrap();
+        let version: i64 = sqlx::query_scalar("PRAGMA user_version").fetch_one(&f.pool).await.unwrap();
+        assert_eq!((app, version), (1397446211, 2));
+        let rows = sqlx::query("PRAGMA table_info(skv_client_credentials)")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+        let columns: Vec<String> = rows
+            .iter()
+            .map(|row| {
+                use sqlx::Row;
+                row.try_get::<String, _>("name").unwrap()
+            })
+            .collect();
+        let position = columns.iter().position(|name| name == "notify_on_sign").unwrap();
+        assert_eq!(&columns[position..position + 2], ["notify_on_sign", "notify_channels"]);
+        assert_eq!(columns.last().unwrap(), "auth_revision");
+
+        let manager = f.manager().await;
+        let channel = |name: &str| ChannelName::new(name).unwrap();
+        let notify = NotificationSetting {
+            enabled: true,
+            channels: vec![channel("alpha"), channel("beta")],
+        };
+        let mut req = request(Expiry::Default);
+        req.policy.notify = notify.clone();
+        let issued = manager.issue(req.clone()).await.unwrap();
+        let id = issued.credential.ak_id;
+        assert_eq!(issued.credential.policy.notify, notify);
+        let grant = login(&manager, &issued, None).await.unwrap();
+        assert_eq!(grant.label(), "synthetic-client");
+        assert_eq!(grant.notify(), &notify);
+        let revision = |id| match manager.cache.read().unwrap().get(&id).unwrap() {
+            Entry::Ready(policy) => policy.revision,
+            Entry::Pending => panic!("unresolved authorization"),
+        };
+        let before_revision = revision(id);
+        let digest_before: Vec<u8> =
+            sqlx::query_scalar("SELECT secret_digest FROM skv_client_credentials WHERE ak_id = ?")
+                .bind(id.0.as_slice())
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        let edit = |notify_on_sign, notify_channels| CredentialEdit {
+            label: None,
+            environment: None,
+            expires_at: None,
+            scopes: None,
+            allowed_keys: None,
+            allowed_cidrs: None,
+            device_id: None,
+            rate_limit: None,
+            notify_on_sign,
+            notify_channels,
+        };
+        assert_eq!(
+            manager
+                .update_credential(id, edit(Some(true), Some(Vec::new())))
+                .await,
+            Err(CredentialError::InvalidInput)
+        );
+        assert_eq!(revision(id), before_revision);
+        assert_eq!(manager.get(id).await.unwrap().unwrap().policy.notify, notify);
+        assert_eq!(
+            manager
+                .update_credential(
+                    id,
+                    edit(Some(false), Some(vec![channel("gamma"), channel("gamma")])),
+                )
+                .await,
+            Err(CredentialError::InvalidInput)
+        );
+        assert_eq!(manager.get(id).await.unwrap().unwrap().policy.notify, notify);
+        let updated = manager
+            .update_credential(id, edit(Some(false), Some(vec![channel("gamma")])))
+            .await
+            .unwrap();
+        assert_eq!(revision(id), before_revision + 1);
+        assert_eq!(updated.policy.notify.channels, vec![channel("gamma")]);
+        assert!(!updated.policy.notify.enabled);
+        let digest_after: Vec<u8> =
+            sqlx::query_scalar("SELECT secret_digest FROM skv_client_credentials WHERE ak_id = ?")
+                .bind(id.0.as_slice())
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(digest_before, digest_after);
+        let grant = login(&manager, &issued, None).await.unwrap();
+        assert_eq!(grant.notify(), &updated.policy.notify);
+        drop(grant);
+        drop(manager);
+        let reopened = f.reopen().await;
+        assert_eq!(reopened.get(id).await.unwrap().unwrap().policy.notify, updated.policy.notify);
+        reopened.delete(id).await.unwrap();
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM skv_client_credentials")
+            .fetch_one(&reopened.pool)
+            .await
+            .unwrap();
+        assert_eq!(count, 0);
+
+        // A legacy v2 table without the new columns is rejected without rewriting.
+        let legacy_file = f._dir.path().join("legacy-v2.db");
+        let legacy = connect(&legacy_file).await.unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE skv_client_credentials (
+               ak_id BLOB NOT NULL PRIMARY KEY CHECK(length(ak_id) = 16),
+               client_id BLOB NOT NULL CHECK(length(client_id) = 16),
+               environment TEXT NOT NULL
+                   CHECK(environment IN ('production', 'staging', 'development')),
+               label TEXT NOT NULL,
+               issued_by TEXT NOT NULL,
+               issued_at INTEGER NOT NULL CHECK(issued_at >= 0),
+               expires_at INTEGER CHECK(expires_at > issued_at),
+               rotated_at INTEGER CHECK(rotated_at >= issued_at),
+               revoked_at INTEGER CHECK(revoked_at >= issued_at),
+               state INTEGER NOT NULL CHECK(state BETWEEN 0 AND 2),
+               scopes INTEGER NOT NULL CHECK(scopes BETWEEN 0 AND 31),
+               all_keys INTEGER NOT NULL CHECK(all_keys IN (0, 1)),
+               key_ids BLOB NOT NULL CHECK(length(key_ids) % 16 = 0 AND
+                   (all_keys = 0 OR length(key_ids) = 0)),
+               allowed_cidrs TEXT NOT NULL,
+               device_id TEXT,
+               rate_limit INTEGER CHECK(rate_limit BETWEEN 1 AND 4294967295),
+               secret_digest BLOB,
+               auth_revision INTEGER NOT NULL CHECK(auth_revision >= 1),
+               CHECK((state = 2 AND revoked_at IS NOT NULL AND secret_digest IS NULL) OR
+                     (state <> 2 AND revoked_at IS NULL AND secret_digest IS NOT NULL AND
+                      length(secret_digest) = 32))
+             ) STRICT;
+             PRAGMA application_id = 1397446211;
+             PRAGMA user_version = 2;",
+        )
+        .execute(&legacy)
+        .await
+        .unwrap();
+        legacy.close().await;
+        let before = std::fs::read(&legacy_file).unwrap();
+        let legacy_pool = connect(&legacy_file).await.unwrap();
+        assert_eq!(
+            initialize_schema(&legacy_pool).await,
+            Err(CredentialError::UnsupportedSchema)
+        );
+        legacy_pool.close().await;
+        assert_eq!(std::fs::read(&legacy_file).unwrap(), before);
     }
 }

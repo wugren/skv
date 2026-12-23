@@ -21,6 +21,7 @@ use crate::key_management::{
     KeyError, KeyId, VaultAccessError, VaultSession, VaultState,
 };
 use crate::logging::{EventKind, LogEntry, Outcome, ReasonCode, SigningMode};
+use crate::notification::{SignNotificationFacts, dispatch_sign_notification};
 use crate::storage::{ServiceStorage, report_storage_error};
 
 use self::bindings::{BindingError, BindingStore, GrantKey, LeaseError};
@@ -378,13 +379,89 @@ async fn sign_handler(request: HyperRequest, service: Arc<AgentService>) -> Hype
         Err(failure) => return failure.into_response(),
     };
     let started = Instant::now();
-    match sign_inner(request, &service, &grant, ip, started).await {
+    let snapshot = SignClientSnapshot {
+        client_id: grant.client_id(),
+        ak_id: grant.ak_id(),
+        label: grant.label().to_owned(),
+        notify: grant.notify().clone(),
+    };
+    let (result, event) = sign_inner(request, &service, &grant, ip, started).await;
+    if let Some(event) = event {
+        if let Ok((_, occurred_at_ms)) = now() {
+            let facts = SignNotificationFacts {
+                client_id: snapshot.client_id,
+                ak_id: snapshot.ak_id,
+                client_label: snapshot.label,
+                key_id: event.key_id,
+                key_comment: event.key_comment,
+                signing_mode: event.signing_mode,
+                outcome: event.outcome,
+                reason_code: event.reason_code,
+                source_ip: ip,
+                occurred_at_ms,
+                client_notify: snapshot.notify,
+            };
+            let storage = service.storage.clone();
+            tokio::spawn(async move {
+                dispatch_sign_notification(
+                    storage.notifications.get(),
+                    storage.alarms.get(),
+                    facts,
+                )
+                .await;
+            });
+        }
+    }
+    match result {
         Ok(value) => http::success_response(value),
         Err(failure) => failure.into_response(),
     }
 }
 
+struct SignClientSnapshot {
+    client_id: ClientId,
+    ak_id: crate::client_credentials::AkId,
+    label: String,
+    notify: crate::notification::NotificationSetting,
+}
+
+struct SignNotificationEvent {
+    outcome: Outcome,
+    reason_code: Option<ReasonCode>,
+    key_id: Option<KeyId>,
+    key_comment: Option<String>,
+    signing_mode: Option<SigningMode>,
+}
+
+impl SignNotificationEvent {
+    fn new() -> Self {
+        Self {
+            outcome: Outcome::Error,
+            reason_code: None,
+            key_id: None,
+            key_comment: None,
+            signing_mode: None,
+        }
+    }
+
+    fn denied(&mut self, key_id: Option<KeyId>, signing_mode: SigningMode) {
+        self.outcome = Outcome::Denied;
+        self.reason_code = Some(ReasonCode::AccessDenied);
+        if key_id.is_some() {
+            self.key_id = key_id;
+        }
+        self.signing_mode = Some(signing_mode);
+    }
+
+    fn error(&mut self, reason: Option<ReasonCode>, signing_mode: SigningMode) {
+        self.outcome = Outcome::Error;
+        self.reason_code = reason;
+        self.signing_mode = Some(signing_mode);
+    }
+}
+
 async fn sign_denied(
+    event: &mut SignNotificationEvent,
     service: &AgentService,
     grant: &AuthenticatedCredential,
     ip: Option<std::net::IpAddr>,
@@ -393,6 +470,7 @@ async fn sign_denied(
     object: AuditObject,
     signing_mode: SigningMode,
 ) -> http::AgentFailure {
+    event.denied(key_id, signing_mode);
     let _ = write_sign_log(
         service,
         started,
@@ -408,11 +486,28 @@ async fn sign_denied(
 }
 
 async fn sign_inner(
+    request: HyperRequest,
+    service: &AgentService,
+    grant: &AuthenticatedCredential,
+    ip: Option<std::net::IpAddr>,
+    started: Instant,
+) -> (Result<Value, http::AgentFailure>, Option<SignNotificationEvent>) {
+    let mut event = SignNotificationEvent::new();
+    let result = sign_attempt(request, service, grant, ip, started, &mut event).await;
+    if result.is_ok() {
+        event.outcome = Outcome::Success;
+        event.reason_code = None;
+    }
+    (result, Some(event))
+}
+
+async fn sign_attempt(
     mut request: HyperRequest,
     service: &AgentService,
     grant: &AuthenticatedCredential,
     ip: Option<std::net::IpAddr>,
     started: Instant,
+    event: &mut SignNotificationEvent,
 ) -> Result<Value, http::AgentFailure> {
     let credential_object = AuditObject::Credential(grant.ak_id());
     let mut body = http::read_json_object(&mut request).await?;
@@ -431,10 +526,12 @@ async fn sign_inner(
     } else {
         SigningMode::Unbound
     };
+    event.signing_mode = Some(signing_mode);
     if !grant.has_scope(Scopes::SIGN)
         || (signing_mode == SigningMode::Unbound && !grant.has_scope(Scopes::SIGN_UNBOUND))
     {
         return Err(sign_denied(
+            event,
             service,
             grant,
             ip,
@@ -461,6 +558,7 @@ async fn sign_inner(
             .ok_or(http::AgentFailure::BadRequest)?,
         Err(protocol::ProtocolError::UnsupportedAlgorithm) => {
             return Err(sign_denied(
+                event,
                 service,
                 grant,
                 ip,
@@ -482,6 +580,7 @@ async fn sign_inner(
             Ok(value) => Some(value),
             Err(BindingError::Denied) => {
                 return Err(sign_denied(
+                    event,
                     service,
                     grant,
                     ip,
@@ -507,6 +606,7 @@ async fn sign_inner(
         Err(protocol::ProtocolError::Malformed) => return Err(http::AgentFailure::BadRequest),
         Err(_) => {
             return Err(sign_denied(
+                event,
                 service,
                 grant,
                 ip,
@@ -521,6 +621,7 @@ async fn sign_inner(
     if let Some((session_id, _)) = &binding {
         if login.session_id != session_id.as_slice() {
             return Err(sign_denied(
+                event,
                 service,
                 grant,
                 ip,
@@ -541,6 +642,7 @@ async fn sign_inner(
     {
         Ok(Ok(keys)) => keys,
         Ok(Err(VaultAccessError::Locked(state))) => {
+            event.error(Some(vault_reason(state)), signing_mode);
             let _ = write_sign_log(
                 service,
                 started,
@@ -555,6 +657,7 @@ async fn sign_inner(
             return Err(http::AgentFailure::VaultLocked);
         }
         Ok(Err(VaultAccessError::Key(_))) => {
+            event.error(Some(ReasonCode::ServiceFailure), signing_mode);
             let _ = write_sign_log(
                 service,
                 started,
@@ -578,6 +681,7 @@ async fn sign_inner(
         .filter(|key| key.public_key.as_slice() == login.public_key_blob);
     let Some(key) = matches.next() else {
         return Err(sign_denied(
+            event,
             service,
             grant,
             ip,
@@ -590,6 +694,7 @@ async fn sign_inner(
     };
     if matches.next().is_some() || key.algorithm != login.algorithm {
         return Err(sign_denied(
+            event,
             service,
             grant,
             ip,
@@ -601,8 +706,11 @@ async fn sign_inner(
         .await);
     }
     let key_id = key.id;
+    event.key_id = Some(key_id);
+    event.key_comment = key.comment.clone();
     if key.expires.is_some_and(|deadline| now_secs >= deadline) {
         return Err(sign_denied(
+            event,
             service,
             grant,
             ip,
@@ -616,6 +724,7 @@ async fn sign_inner(
     let manager = service.credentials().await?;
     if manager.check_sign_access(grant, key_id).is_err() {
         return Err(sign_denied(
+            event,
             service,
             grant,
             ip,
@@ -638,6 +747,7 @@ async fn sign_inner(
         ) {
             Ok(lease) => Some(lease),
             Err(LeaseError::Replay) => {
+                event.denied(Some(key_id), signing_mode);
                 let _ = write_sign_log(
                     service,
                     started,
@@ -663,6 +773,7 @@ async fn sign_inner(
             }
             Err(LeaseError::Denied) => {
                 return Err(sign_denied(
+                    event,
                     service,
                     grant,
                     ip,
@@ -692,6 +803,7 @@ async fn sign_inner(
             }
             let failure = match error {
                 VaultAccessError::Locked(state) => {
+                    event.error(Some(vault_reason(state)), signing_mode);
                     let _ = write_sign_log(
                         service,
                         started,
@@ -706,6 +818,7 @@ async fn sign_inner(
                     return Err(http::AgentFailure::VaultLocked);
                 }
                 VaultAccessError::Key(error) => {
+                    event.error(Some(ReasonCode::ServiceFailure), signing_mode);
                     let _ = write_sign_log(
                         service,
                         started,
@@ -740,6 +853,7 @@ async fn sign_inner(
     )
     .await
     {
+        event.error(Some(ReasonCode::ServiceFailure), signing_mode);
         let _ = audit_event(
             service,
             AuditEvent {
@@ -763,6 +877,7 @@ async fn sign_inner(
     )
     .await;
     if !audited {
+        event.error(Some(ReasonCode::ServiceFailure), signing_mode);
         return Err(http::AgentFailure::Unavailable);
     }
     Ok(json!({ "signature_blob": http::b64url(&signature.0) }))

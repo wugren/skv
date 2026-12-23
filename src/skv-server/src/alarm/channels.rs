@@ -1,8 +1,10 @@
 use super::{
-    AlarmId, AlarmLoader, AlarmManager, AlarmManagerError, AlarmMessage, AlarmSendError,
-    AlarmService, valid_name,
+    AlarmLoader, AlarmManager, AlarmManagerError, AlarmMessage, AlarmSendError, AlarmService,
+    ChannelName,
 };
 use async_trait::async_trait;
+use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
+use hmac::{Hmac, Mac};
 use lettre::{
     AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor, message::Mailbox,
     transport::smtp::authentication::Credentials,
@@ -10,58 +12,69 @@ use lettre::{
 use reqwest::{Client, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use std::{
     sync::{Arc, OnceLock},
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_RESPONSE: usize = 8192;
-
-#[derive(Clone, Deserialize, Serialize)]
-#[serde(try_from = "String", into = "String")]
-pub(crate) struct SecretRef(String);
-
-impl SecretRef {
-    pub(crate) fn new(name: impl Into<String>) -> Result<Self, AlarmManagerError> {
-        Self::try_from(name.into())
-    }
-
-    fn value(&self) -> Result<String, AlarmSendError> {
-        std::env::var(&self.0)
-            .ok()
-            .filter(|value| !value.is_empty() && value.len() <= 4096)
-            .ok_or(AlarmSendError::MissingCredential)
-    }
-}
-
-impl TryFrom<String> for SecretRef {
-    type Error = AlarmManagerError;
-
-    fn try_from(name: String) -> Result<Self, Self::Error> {
-        let valid = name.strip_prefix("SKV_ALARM_").is_some_and(|suffix| {
-            !suffix.is_empty()
-                && name.len() <= 96
-                && suffix
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
-        });
-        valid
-            .then_some(Self(name))
-            .ok_or(AlarmManagerError::InvalidConfig)
-    }
-}
-
-impl From<SecretRef> for String {
-    fn from(reference: SecretRef) -> Self {
-        reference.0
-    }
-}
+const MAX_SMTP_USERNAME: usize = 256;
+const MAX_SMTP_PASSWORD: usize = 4096;
+const MAX_FEISHU_SECRET: usize = 256;
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct WebhookConfig {
-    webhook: SecretRef,
+    webhook: String,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FeishuConfig {
+    webhook: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<String>,
+}
+
+fn normalize_feishu_secret(
+    secret: Option<String>,
+) -> Result<Option<String>, AlarmManagerError> {
+    let Some(secret) = secret else {
+        return Ok(None);
+    };
+    let trimmed = secret.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_FEISHU_SECRET
+        || trimmed.chars().any(char::is_control)
+    {
+        return Err(AlarmManagerError::InvalidConfig);
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn feishu_signature(timestamp: &str, secret: &str) -> Result<String, AlarmSendError> {
+    let string_to_sign = format!("{timestamp}\n{secret}");
+    let mut mac = Hmac::<Sha256>::new_from_slice(string_to_sign.as_bytes())
+        .map_err(|_| AlarmSendError::InvalidConfiguration)?;
+    mac.update(&[]);
+    Ok(BASE64_STANDARD.encode(mac.finalize().into_bytes()))
+}
+
+fn feishu_payload(text: String, secret: Option<&str>) -> Result<Value, AlarmSendError> {
+    let mut payload = json!({"msg_type": "text", "content": {"text": text}});
+    if let Some(secret) = secret {
+        let timestamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| AlarmSendError::InvalidConfiguration)?
+            .as_secs()
+            .to_string();
+        let sign = feishu_signature(&timestamp, secret)?;
+        payload["timestamp"] = Value::String(timestamp);
+        payload["sign"] = Value::String(sign);
+    }
+    Ok(payload)
 }
 
 #[derive(Deserialize, Serialize)]
@@ -71,7 +84,8 @@ pub(crate) struct SmtpConfig {
     pub(crate) port: u16,
     pub(crate) from: String,
     pub(crate) recipients: Vec<String>,
-    pub(crate) credentials: SecretRef,
+    pub(crate) username: String,
+    pub(crate) password: String,
 }
 
 impl SmtpConfig {
@@ -92,11 +106,19 @@ impl SmtpConfig {
                 && !value.chars().any(char::is_control)
                 && value.parse::<Mailbox>().is_ok()
         };
+        let valid_username = !self.username.is_empty()
+            && self.username.len() <= MAX_SMTP_USERNAME
+            && !self.username.chars().any(char::is_control);
+        let valid_password = !self.password.is_empty()
+            && self.password.len() <= MAX_SMTP_PASSWORD
+            && !self.password.chars().any(char::is_control);
         if !valid_host
             || self.port == 0
             || !valid_mailbox(&self.from)
             || !(1..=64).contains(&self.recipients.len())
             || !self.recipients.iter().all(|address| valid_mailbox(address))
+            || !valid_username
+            || !valid_password
         {
             return Err(AlarmManagerError::InvalidConfig);
         }
@@ -104,35 +126,17 @@ impl SmtpConfig {
     }
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct SmtpSecret {
-    username: String,
-    password: String,
-}
-
 #[async_trait]
 pub(super) trait DeliveryIo: Send + Sync {
-    fn secret(&self, reference: &SecretRef) -> Result<String, AlarmSendError>;
-
     async fn post(&self, url: Url, payload: Value) -> Result<Value, AlarmSendError>;
 
-    async fn smtp(
-        &self,
-        config: &SmtpConfig,
-        credentials: SmtpSecret,
-        message: Message,
-    ) -> Result<(), AlarmSendError>;
+    async fn smtp(&self, config: &SmtpConfig, message: Message) -> Result<(), AlarmSendError>;
 }
 
 struct NetworkIo;
 
 #[async_trait]
 impl DeliveryIo for NetworkIo {
-    fn secret(&self, reference: &SecretRef) -> Result<String, AlarmSendError> {
-        reference.value()
-    }
-
     async fn post(&self, url: Url, payload: Value) -> Result<Value, AlarmSendError> {
         static HTTP: OnceLock<Result<Client, AlarmSendError>> = OnceLock::new();
         let client = HTTP
@@ -188,7 +192,6 @@ impl DeliveryIo for NetworkIo {
     async fn smtp(
         &self,
         config: &SmtpConfig,
-        credentials: SmtpSecret,
         message: Message,
     ) -> Result<(), AlarmSendError> {
         let builder = if config.port == 465 {
@@ -196,11 +199,13 @@ impl DeliveryIo for NetworkIo {
         } else {
             AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.host)
         };
+        let credentials =
+            Credentials::new(config.username.clone(), config.password.clone());
         let transport = builder
             .map_err(|_| AlarmSendError::InvalidConfiguration)?
             .port(config.port)
             .timeout(Some(NETWORK_TIMEOUT))
-            .credentials(Credentials::new(credentials.username, credentials.password))
+            .credentials(credentials)
             .build();
         transport.send(message).await.map(|_| ()).map_err(|error| {
             if error.is_timeout() {
@@ -224,21 +229,14 @@ fn decode<T: DeserializeOwned>(config: &[u8]) -> Result<T, AlarmManagerError> {
     serde_json::from_slice(config).map_err(|_| AlarmManagerError::InvalidConfig)
 }
 
-fn validate_name(name: &str) -> Result<(), AlarmManagerError> {
-    if valid_name(name) {
-        Ok(())
-    } else {
-        Err(AlarmManagerError::InvalidConfig)
-    }
-}
-
-enum WebhookKind {
+#[derive(Clone, Copy)]
+pub(super) enum WebhookKind {
     FeishuLark,
     WeCom,
 }
 
 impl WebhookKind {
-    fn validate_url(&self, value: &str) -> Result<Url, AlarmSendError> {
+    pub(super) fn validate_url(&self, value: &str) -> Result<Url, AlarmSendError> {
         let url = Url::parse(value).map_err(|_| AlarmSendError::InvalidConfiguration)?;
         let owned_endpoint = match self {
             Self::FeishuLark => {
@@ -278,16 +276,23 @@ impl WebhookKind {
         Ok(url)
     }
 
+    fn validate_config(self, value: &str) -> Result<(), AlarmManagerError> {
+        self.validate_url(value)
+            .map(|_| ())
+            .map_err(|_| AlarmManagerError::InvalidConfig)
+    }
+
     async fn send(
         &self,
         io: &dyn DeliveryIo,
-        config: &WebhookConfig,
+        webhook: &str,
+        secret: Option<&str>,
         message: &AlarmMessage,
     ) -> Result<(), AlarmSendError> {
-        let url = self.validate_url(&io.secret(&config.webhook)?)?;
+        let url = self.validate_url(webhook)?;
         let text = format!("{}\n{}", message.title(), message.body());
         let payload = match self {
-            Self::FeishuLark => json!({"msg_type": "text", "content": {"text": text}}),
+            Self::FeishuLark => feishu_payload(text, secret)?,
             Self::WeCom => json!({"msgtype": "text", "text": {"content": text}}),
         };
         let reply = io.post(url, payload).await?;
@@ -304,9 +309,8 @@ impl WebhookKind {
 }
 
 pub(crate) struct FeishuLarkAlarm {
-    id: AlarmId,
-    name: String,
-    config: WebhookConfig,
+    name: ChannelName,
+    config: FeishuConfig,
     io: Arc<dyn DeliveryIo>,
 }
 
@@ -314,38 +318,34 @@ impl FeishuLarkAlarm {
     const KIND: &'static str = "feishu_lark";
 
     pub(crate) fn new(
-        id: AlarmId,
-        name: impl Into<String>,
-        webhook: SecretRef,
+        name: ChannelName,
+        webhook: impl Into<String>,
+        secret: Option<String>,
     ) -> Result<Self, AlarmManagerError> {
-        Self::with_io(id, name.into(), webhook, Arc::new(NetworkIo))
+        Self::with_io(name, webhook.into(), secret, Arc::new(NetworkIo))
     }
 
     pub(super) fn with_io(
-        id: AlarmId,
-        name: String,
-        webhook: SecretRef,
+        name: ChannelName,
+        webhook: String,
+        secret: Option<String>,
         io: Arc<dyn DeliveryIo>,
     ) -> Result<Self, AlarmManagerError> {
-        validate_name(&name)?;
+        WebhookKind::FeishuLark.validate_config(&webhook)?;
+        let secret = normalize_feishu_secret(secret)?;
         Ok(Self {
-            id,
             name,
-            config: WebhookConfig { webhook },
+            config: FeishuConfig { webhook, secret },
             io,
         })
     }
 
     fn load(
-        id: AlarmId,
-        name: String,
+        name: ChannelName,
         config: &[u8],
     ) -> Result<Box<dyn AlarmService>, AlarmManagerError> {
-        Ok(Box::new(Self::new(
-            id,
-            name,
-            decode::<WebhookConfig>(config)?.webhook,
-        )?))
+        let config = decode::<FeishuConfig>(config)?;
+        Ok(Box::new(Self::new(name, config.webhook, config.secret)?))
     }
 }
 
@@ -355,11 +355,7 @@ impl AlarmService for FeishuLarkAlarm {
         register_builtin(&FEISHU_REGISTRATION, Self::KIND, Self::load)
     }
 
-    fn id(&self) -> &AlarmId {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
+    fn name(&self) -> &ChannelName {
         &self.name
     }
 
@@ -373,14 +369,18 @@ impl AlarmService for FeishuLarkAlarm {
 
     async fn send(&self, message: &AlarmMessage) -> Result<(), AlarmSendError> {
         WebhookKind::FeishuLark
-            .send(self.io.as_ref(), &self.config, message)
+            .send(
+                self.io.as_ref(),
+                &self.config.webhook,
+                self.config.secret.as_deref(),
+                message,
+            )
             .await
     }
 }
 
 pub(crate) struct WeComAlarm {
-    id: AlarmId,
-    name: String,
+    name: ChannelName,
     config: WebhookConfig,
     io: Arc<dyn DeliveryIo>,
 }
@@ -389,22 +389,19 @@ impl WeComAlarm {
     const KIND: &'static str = "wecom";
 
     pub(crate) fn new(
-        id: AlarmId,
-        name: impl Into<String>,
-        webhook: SecretRef,
+        name: ChannelName,
+        webhook: impl Into<String>,
     ) -> Result<Self, AlarmManagerError> {
-        Self::with_io(id, name.into(), webhook, Arc::new(NetworkIo))
+        Self::with_io(name, webhook.into(), Arc::new(NetworkIo))
     }
 
     pub(super) fn with_io(
-        id: AlarmId,
-        name: String,
-        webhook: SecretRef,
+        name: ChannelName,
+        webhook: String,
         io: Arc<dyn DeliveryIo>,
     ) -> Result<Self, AlarmManagerError> {
-        validate_name(&name)?;
+        WebhookKind::WeCom.validate_config(&webhook)?;
         Ok(Self {
-            id,
             name,
             config: WebhookConfig { webhook },
             io,
@@ -412,15 +409,11 @@ impl WeComAlarm {
     }
 
     fn load(
-        id: AlarmId,
-        name: String,
+        name: ChannelName,
         config: &[u8],
     ) -> Result<Box<dyn AlarmService>, AlarmManagerError> {
-        Ok(Box::new(Self::new(
-            id,
-            name,
-            decode::<WebhookConfig>(config)?.webhook,
-        )?))
+        let config = decode::<WebhookConfig>(config)?;
+        Ok(Box::new(Self::new(name, config.webhook)?))
     }
 }
 
@@ -430,11 +423,7 @@ impl AlarmService for WeComAlarm {
         register_builtin(&WECOM_REGISTRATION, Self::KIND, Self::load)
     }
 
-    fn id(&self) -> &AlarmId {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
+    fn name(&self) -> &ChannelName {
         &self.name
     }
 
@@ -448,14 +437,13 @@ impl AlarmService for WeComAlarm {
 
     async fn send(&self, message: &AlarmMessage) -> Result<(), AlarmSendError> {
         WebhookKind::WeCom
-            .send(self.io.as_ref(), &self.config, message)
+            .send(self.io.as_ref(), &self.config.webhook, None, message)
             .await
     }
 }
 
 pub(crate) struct EmailAlarm {
-    id: AlarmId,
-    name: String,
+    name: ChannelName,
     config: SmtpConfig,
     io: Arc<dyn DeliveryIo>,
 }
@@ -464,35 +452,26 @@ impl EmailAlarm {
     const KIND: &'static str = "email";
 
     pub(crate) fn new(
-        id: AlarmId,
-        name: impl Into<String>,
+        name: ChannelName,
         config: SmtpConfig,
     ) -> Result<Self, AlarmManagerError> {
-        Self::with_io(id, name.into(), config, Arc::new(NetworkIo))
+        Self::with_io(name, config, Arc::new(NetworkIo))
     }
 
     pub(super) fn with_io(
-        id: AlarmId,
-        name: String,
+        name: ChannelName,
         config: SmtpConfig,
         io: Arc<dyn DeliveryIo>,
     ) -> Result<Self, AlarmManagerError> {
-        validate_name(&name)?;
         config.validate()?;
-        Ok(Self {
-            id,
-            name,
-            config,
-            io,
-        })
+        Ok(Self { name, config, io })
     }
 
     fn load(
-        id: AlarmId,
-        name: String,
+        name: ChannelName,
         config: &[u8],
     ) -> Result<Box<dyn AlarmService>, AlarmManagerError> {
-        Ok(Box::new(Self::new(id, name, decode(config)?)?))
+        Ok(Box::new(Self::new(name, decode(config)?)?))
     }
 }
 
@@ -502,11 +481,7 @@ impl AlarmService for EmailAlarm {
         register_builtin(&EMAIL_REGISTRATION, Self::KIND, Self::load)
     }
 
-    fn id(&self) -> &AlarmId {
-        &self.id
-    }
-
-    fn name(&self) -> &str {
+    fn name(&self) -> &ChannelName {
         &self.name
     }
 
@@ -519,12 +494,6 @@ impl AlarmService for EmailAlarm {
     }
 
     async fn send(&self, message: &AlarmMessage) -> Result<(), AlarmSendError> {
-        let credentials: SmtpSecret =
-            serde_json::from_str(&self.io.secret(&self.config.credentials)?)
-                .map_err(|_| AlarmSendError::InvalidConfiguration)?;
-        if credentials.username.is_empty() || credentials.password.is_empty() {
-            return Err(AlarmSendError::MissingCredential);
-        }
         let invalid = |_| AlarmSendError::InvalidConfiguration;
         let mut builder = Message::builder()
             .from(self.config.from.parse().map_err(invalid)?)
@@ -535,7 +504,7 @@ impl AlarmService for EmailAlarm {
         let message = builder
             .body(message.body().to_owned())
             .map_err(|_| AlarmSendError::InvalidConfiguration)?;
-        self.io.smtp(&self.config, credentials, message).await
+        self.io.smtp(&self.config, message).await
     }
 }
 
