@@ -17,7 +17,7 @@ Risk profile: ./risk-profile.yaml
 <!-- Only record facts that materially affect the design: existing constraints, selected proposal items, compatibility obligations, runtime limits, or repo-local rules. Do not restate the whole proposal. -->
 
 ## Overall Approach
-<!-- Short prose summary of the chosen implementation shape and why it is the smallest sufficient approach. -->
+<!-- Start with the direct local solution. Justify extra complexity only by a current requirement, consumer or invariant. Omit irrelevant optional prompts. -->
 <!-- If proposal.md already contains a design solution, follow harness/rules/design-doc-rules.md#proposal-design-handoff: reference it and record material review findings, corrections, and completed detail. -->
 
 ## Module Dependencies
@@ -73,10 +73,7 @@ class ExampleStore:
 | 1 | `src/example/example_store.py` | modify | none | CHG-example |
 
 ## Design Notes
-<!-- Record only decisions a future implementer/reviewer needs: rejected alternatives, new abstraction justification, rollout/rollback constraints, or large-module submodule decisions. May record verification strategy, observability, constraints, and necessary test interfaces. Concrete cases, validation IDs, assertions, and coverage decisions belong to proposal for user confirmation; executable plans, fixtures, test implementation, and results belong to testing. Use bullets, not mandatory filler tables. -->
-- Rejected alternative:
-- New abstraction justification:
-- Large-module submodule decision:
+<!-- Record only decisions a future implementer/reviewer needs: rejected alternatives, new abstraction justification, rollout/rollback constraints, or large-module submodule decisions. May record verification strategy, observability, constraints, and necessary test interfaces. Concrete cases, validation IDs, assertions, and coverage decisions belong to proposal for user confirmation; testing owns plans and results. For test_only: true design the test file layout and dependencies. Implementation delivers the tests and fixtures. Use bullets, not mandatory filler tables. -->
 
 ## Risks and Rollback
 <!-- Material implementation, migration, compatibility, rollback, or operational risks only. -->

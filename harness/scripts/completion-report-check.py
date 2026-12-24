@@ -4,12 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
+from task_manifest import concrete_review_evidence as concrete, validate_change_review
 from task_manifest import markdown_section, markdown_table
-from task_manifest import TaskManifestError, parse_task_manifest
+from task_manifest import TaskManifestError, content_digest, parse_task_manifest
 
 
 EMPTY_VALUES = {"", "-", "none", "null", "pending", "tbd", "todo"}
@@ -25,16 +30,6 @@ ALWAYS_APPLICABLE_CATEGORIES = {
     "behavior-and-logic",
     "regression-and-side-effects",
 }
-GENERIC_EVIDENCE = {
-    "reviewed code",
-    "reviewed implementation",
-    "looks correct",
-    "tests pass",
-    "no issue",
-    "no issues",
-    "no defect",
-    "no defects",
-}
 
 
 def fail(message: str) -> None:
@@ -49,16 +44,6 @@ def non_empty(value: str, *, allow_not_applicable: bool = False) -> bool:
     if allow_not_applicable and normalized.lower() in {"none", "n/a", "na", "not-applicable"}:
         return True
     return normalized.lower() not in EMPTY_VALUES | {"n/a", "na", "not-applicable"}
-
-
-def concrete(value: str) -> bool:
-    normalized = re.sub(r"\s+", " ", value.strip().lower())
-    return (
-        non_empty(value)
-        and len(normalized) >= 12
-        and normalized not in GENERIC_EVIDENCE
-        and not re.search(r"<[^>]+>", normalized)
-    )
 
 
 def read_text(path: Path) -> str:
@@ -156,6 +141,38 @@ def validate_change_record(root: Path, task_path: Path, task: dict[str, object])
     }:
         fail(f"{path} complete change record requires passing targeted verification")
     return relative
+
+
+def delivery_fingerprint(root: Path, task_path: Path, task: dict[str, object], record: str) -> str:
+    """Bind the reviewed proposal, verification record and live delivery, including docs."""
+    _, manifest = safe_root_relative(root, str(task["changed_paths_file"]), "changed paths")
+    paths = set(read_text(manifest).splitlines())
+    # The stage manifest excludes docs. Include dirty docs and check live membership
+    # independently so even a direct report check detects additions after review.
+    status = subprocess.run(
+        ["git", "status", "--porcelain=v1", "--no-renames", "-z", "--untracked-files=all",
+         "--", ".", ":!harness", ":!.harness"], cwd=root, capture_output=True,
+    )
+    head = subprocess.run(["git", "rev-parse", "--verify", "--quiet", "HEAD"], cwd=root, capture_output=True)
+    if status.returncode or head.returncode not in {0, 1}:
+        fail("cannot determine delivery fingerprint from Git working tree")
+    paths.update(os.fsdecode(item[3:]) for item in status.stdout.split(b"\0") if item)
+    paths.update((record, task_path.relative_to(root).as_posix(),
+                  task_path.with_name("proposal.md").relative_to(root).as_posix()))
+    entries = []
+    for name in sorted(paths):
+        safe_root_relative(root, name, "review input")
+        source = root / name
+        if source.is_symlink():
+            entries.append((name, "link", os.readlink(source)))
+        elif source.is_file():
+            entries.append((name, source.stat().st_mode, content_digest(source)))
+        elif source.is_dir():
+            fail(f"review input requires a file-level fingerprint: {name}")
+        else:
+            entries.append((name, "missing"))
+    binding = [head.stdout.decode().strip(), content_digest(manifest), entries]
+    return hashlib.sha256(json.dumps(binding).encode()).hexdigest()
 
 
 def check_report(path: Path, root: Path) -> None:
@@ -303,12 +320,16 @@ def check_report(path: Path, root: Path) -> None:
         )
 
     verification = section_body(text, "Verification", path)
-    check = bullet(verification, "Targeted check", path)
-    result = bullet(verification, "Result", path)
-    exception = bullet(verification, "Exception reason", path, allow_not_applicable=True)
-    not_run = check.lower() == "not-run" or result.lower() == "not-run"
-    if not_run and not non_empty(exception):
-        fail(f"{path} not-run verification requires a concrete Exception reason")
+    # validate_change_record already requires passing verification. Legacy reports
+    # with inline results must still agree with that evidence.
+    verified = verification.strip() == "- Source: change record"
+    if not verified:
+        check = bullet(verification, "Targeted check", path)
+        result = bullet(verification, "Result", path)
+        exception = bullet(verification, "Exception reason", path, allow_not_applicable=True)
+        verified = check.lower() != "not-run" and result.lower() in {"pass", "passed", "success", "succeeded"}
+        if (check.lower() == "not-run" or result.lower() == "not-run") and not non_empty(exception):
+            fail(f"{path} not-run verification requires a concrete Exception reason")
 
     findings = table_rows(text, "Findings", path)
     require_columns(
@@ -327,9 +348,7 @@ def check_report(path: Path, root: Path) -> None:
         fail(f"{path} has unsupported conclusion: {result_value}")
     bullet(conclusion, "Reason", path)
     if result_value == "accepted":
-        if check.lower() == "not-run" or result.lower() not in {
-            "pass", "passed", "success", "succeeded"
-        }:
+        if not verified:
             fail(f"{path} accepted conclusion requires completed passing targeted verification")
         if any(row["status"].lower() != "pass" for row in consistency):
             fail(f"{path} accepted conclusion has failing proposal consistency")
@@ -337,17 +356,37 @@ def check_report(path: Path, root: Path) -> None:
             fail(f"{path} accepted conclusion has failing defect-discovery category")
         if any(row["blocking"].lower() == "yes" for row in findings):
             fail(f"{path} accepted conclusion contains blocking findings")
+        if any(row["severity"].lower() != "none" for row in findings):
+            fail(f"{path} accepted conclusion contains an unresolved defect")
+        fingerprint = bullet(scope, "Delivery fingerprint", path)
+        if fingerprint != delivery_fingerprint(root, task_path, task, change_record):
+            fail("delivery fingerprint changed since review; verify and independently review the current delivery again")
+        try:
+            validate_change_review(consistency, path)
+        except TaskManifestError as error:
+            fail(str(error))
 
 
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("report")
     parser.add_argument("--root", default=".")
+    parser.add_argument("--review", action="store_true", help="print the delivery fingerprint before review")
     args = parser.parse_args()
     root = Path(args.root).resolve()
     report = Path(args.report)
     if not report.is_absolute():
         report = root / report
+    if args.review:
+        task_path = report.resolve().parent / "task.yaml"
+        try:
+            task = parse_task_manifest(task_path)
+            record = validate_change_record(root, task_path, task)
+            fingerprint = delivery_fingerprint(root, task_path, task, record)
+        except (TaskManifestError, OSError, KeyError) as error:
+            fail(str(error))
+        print(f"Delivery fingerprint: {fingerprint}")
+        return 0
     check_report(report.resolve(), root)
     print("completion-report-check: passed")
     return 0

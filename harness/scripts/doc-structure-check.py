@@ -19,7 +19,7 @@ from task_manifest import (
     parse_task_manifest,
     read_only_validation,
     read_text as shared_read_text,
-    proposal_test_design,
+    validate_proposal_cases,
 )
 
 
@@ -396,7 +396,7 @@ def check_doc(path: Path, max_lines: int, *,
     text = read_text(path)
     checks = [lambda: check_sections(path, text), lambda: check_tables(path, text)]
     if path.name == "proposal.md":
-        checks += [lambda: check_line_count(path, max_lines), lambda: check_proposal_cases(path, text)]
+        checks += [lambda: check_line_count(path, max_lines), lambda: check_proposal_cases(path)]
     if path.name == "design.md":
         checks += [
             lambda: check_module_dependencies(path, text, sources=dependency_sources),
@@ -409,26 +409,11 @@ def check_doc(path: Path, max_lines: int, *,
     check_all(checks)
 
 
-def check_proposal_cases(path: Path, text: str) -> None:
+def check_proposal_cases(path: Path) -> None:
     try:
-        cases = proposal_test_design(path)
+        validate_proposal_cases(path)
     except TaskManifestError as error:
         fail(str(error))
-    if cases:
-        rows = table_after_heading(text, "Proposal Items", path)
-        if any("change_id" not in row for row in rows):
-            fail(f"{path} ## Proposal Items missing columns: change_id")
-        changes = {row["change_id"] for row in rows}
-        covered = set()
-        problems = []
-        for case in cases:
-            if not set(case["change_ids"]) <= changes:
-                problems.append(f"{path} test design {case['id']} binds unknown change_ids")
-            if case["status"] != "not-applicable":
-                covered.update(case["change_ids"])
-        if changes - covered:
-            problems.append(f"{path} test design needs direct cases or explicit gaps for {sorted(changes - covered)}")
-        fail_many(problems)
 
 
 @read_only_validation

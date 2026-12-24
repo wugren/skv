@@ -10,6 +10,14 @@ Adding, updating, removing, or refreshing Harness policies, indexes, scripts/che
 
 Evaluate this exemption before rule routing or task-packet creation. Inspect, edit, and verify the requested changes directly. No packet selection/creation, unfinished-task index mutation, tier/stage classification, proposal confirmation, lifecycle commands, or Harness-mandated acceptance apply to that scope. System/developer instructions and non-Harness repository constraints still apply. Scope outside Harness maintenance follows the normal workflow below.
 
+## Direct Tasks
+Decide from the requested outcome before routing or creating a packet.
+- Review only: load [Standalone Review](acceptance-review-rules.md#standalone-review), inspect and report directly.
+- No code changes: directly answer, investigate, edit documentation or non-code configuration, run existing tests/builds, or produce the requested output. Ordinary build outputs do not count as code edits.
+- Neither path uses `context.py`, `general`, task registration, proposal/tier confirmation, stage gates or closeout. Preserve external permissions and explicit submission confirmations.
+- If code changes become necessary, enter the governed flow before editing. Review with requested code fixes and mixed product/test work follow normal delivery. A verification or acceptance step within an active delivery keeps its existing gates.
+- Writing or modifying only test code uses [Test-Only Delivery](test-design-rules.md#test-only-delivery) in either tier.
+
 ## Mandatory Proposal Responsibility
 - Before governed execution, allocate/register the common packet below with `task.yaml` (`workflow_tier: pending`) and draft `proposal.md`. Only read-only project inspection and packet/index maintenance are allowed before confirmation.
 - Proposal records outcome, scope/non-goals, success criteria, assumptions/tradeoffs, proposed tier, and rationale. Its content follows [Proposal Document Rules](proposal-doc-rules.md).
@@ -21,7 +29,7 @@ Evaluate this exemption before rule routing or task-packet creation. Inspect, ed
 ## Workflow Tier Classification
 - Default `standard`: bounded single-project work without a material high-risk consequence.
 - Recommend `high-risk` for material contract/protocol, data/migration, security/privacy, runtime/concurrency, build/supply-chain, rollout/rollback, UI/accessibility, Harness-process, cross-project, architectural impact, materially ambiguous scope/acceptance, or an explicit full-stage request.
-- Classify consequences, not file type, path match, or diff size. Documentation/configuration alone stays standard unless it crosses those boundaries. Before confirmation, revise the recommendation as evidence changes; the common confirmation settles it without a separate upgrade prompt.
+- Classify consequences, not file type, path match, or diff size. Standalone non-code work follows Direct Tasks. Before confirmation, revise the recommendation as evidence changes; the common confirmation settles it without a separate upgrade prompt.
 - The explicit user-selected tier wins over generated defaults subject to external constraints in `AGENTS.md`. Report known downgrade risks; preserve that tier's gates.
 
 ## Tier Default Flows
@@ -30,9 +38,10 @@ All governed tasks use the common proposal entry above and `<task-seq>-<task-slu
 Standard:
 1. Before project edits, run `harness-check.py --task <packet>/task.yaml --profile pre-edit` to validate approval and capture the task-start working-tree baseline.
 2. Create one `.harness/changes/<change>.md` from `_template.md`, linked to the packet; record approach, risk screen, implementation, and verification.
-3. Implement confirmed cases and verify with the narrowest useful repository-native check. Complete the change record.
-4. Independently inspect current delivery for behavior/logic defects, boundary/failure paths, and regressions/side effects. Record exact change coverage, proposal consistency, findings, and passing targeted verification in task-local `completion-report.md`; do not adopt implementation self-assessment.
-5. Run `harness-check.py --task <packet>/task.yaml --profile completion`, which derives the changed-path manifest. `task-index.py remove` requires a complete record and accepted report.
+3. Implement the confirmed scope under [Minimum Sufficient Change](task-execution-rules.md#minimum-sufficient-change). Verify confirmed cases with the narrowest useful repository-native check and complete the change record.
+4. Run `harness-check.py --task <packet>/task.yaml --profile review` before independent inspection. Give the reviewer the generated path list and delivery fingerprint. Record that fingerprint in the report.
+5. Apply [Independent Review](task-execution-rules.md#independent-review) proportionately to behavior/logic, boundaries/failures and regressions/side effects. Record each change in Proposal Consistency and the findings in task-local `completion-report.md`. Reference the verified change record with `- Source: change record` in Verification. Repair in-scope defects, verify and review again before closing.
+6. Run `task-index.py remove --task <packet>/task.yaml` once. It runs completion, regenerates the manifest and compares the fingerprint. A mismatch requires fresh verification and review of the current delivery. Never replace just the fingerprint.
 
 Standard adds no risk profile, design/testing documents/receipts, testplan, or high-risk acceptance report. Results are `accepted`, `needs changes` for in-scope repairs, or `rejected` for a user decision/re-scope/abandonment.
 
@@ -42,7 +51,7 @@ High-risk follows [Task Execution Rules](task-execution-rules.md): proposal → 
 After confirmation, newly requested scope or changed requirements return the current task to draft proposal for reconfirmation. New risk within unchanged scope is recorded and surfaced without silently replacing the selected tier. A confirmed upgrade expands the existing packet and resumes at the earliest responsible high-risk stage; never allocate a second identity for the same revision. Reclassify standard `general` to a valid high-risk stage before further edits.
 
 ## Task Classification
-- `general` is only a standard fallback for analysis, diagnosis, explanation, internal documentation, and non-behavioral maintenance.
+- `general` is only a standard fallback within governed work. Never route direct tasks through it.
 - High-risk requirement/scope/acceptance changes belong to proposal; implementation-shaped production/runtime/UI/build changes use [Implementation Rules](implementation-rules.md).
 - Resolve ambiguity about behavior, scope, risk, module, packet, or `change_id` in the owning upstream stage rather than guessing.
 
@@ -56,7 +65,7 @@ After confirmation, newly requested scope or changed requirements return the cur
 - High-risk stage changes use `task-transition.py`, never direct `task.yaml.stage` edits; see [execution](task-execution-rules.md) for advance/return/complete and receipts.
 
 ## Stage Ownership
-Proposal owns requirement/test design, confirmation, and new-task registration; design owns implementation shape/mappings; implementation owns production delivery; testing owns confirmed-case implementation/execution; acceptance owns independent review/reporting and successful removal. The parent performs shared lifecycle/index commands for stage owners.
+Proposal owns requirement/test design, confirmation, and new-task registration; design owns implementation shape/mappings; implementation owns production delivery; testing owns confirmed-case implementation/execution; acceptance owns independent review/reporting and successful removal. The parent performs shared lifecycle/index commands for stage owners. For `test_only: true`, [Test-Only Delivery](test-design-rules.md#test-only-delivery) overrides ordinary ownership and return routing below.
 
 Route with `harness/scripts/context.py`, provisional/final tier, stage, and packet. Matching rules are starting context, not an exhaustive read list. Standard excludes downstream high-risk rules. Loading quality-gate rules does not run gates.
 

@@ -1,7 +1,7 @@
 # Acceptance Return Task
 
 > Do not instantiate this task for any proposal-document problem, including incorrect requirements, acceptance boundaries, or confirmed test design. Record a blocking requirement finding and `rejected`, explain the proposed correction, and wait for explicit user confirmation instead.
-> Acceptance performs static analysis only. Return implementation defects directly to implementation and test implementation/execution defects directly to testing for repair without another confirmation. Execute needed tests only after returning to testing.
+> Acceptance performs static analysis only. Return implementation defects directly to implementation, including tests delivered under `test_only: true`. Execution defects and ordinary test defects return directly to testing without another confirmation. Execute needed tests only after returning to testing.
 > Pure explanatory design corrections may use `task-transition.py refresh-documentation` under Task Execution Rules: document checks and independent consistency review only, preserving unaffected receipts and test runs. Testing-document problems found during acceptance return to testing, including explanatory corrections.
 
 ## Task Identity
@@ -29,7 +29,7 @@
 - Updated docs or code:
 - Updated tests or results:
 - Iteration count for this issue:
-- Notes for repeating static acceptance review:
+- Related paths with the same failure pattern and new regression risks to challenge on re-review:
 
 ## Done Condition
 - [ ] The acceptance-blocking issue is addressed and any cross-stage edits are recorded

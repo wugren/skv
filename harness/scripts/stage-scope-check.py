@@ -307,7 +307,11 @@ def explicit_changed_paths(args: argparse.Namespace, root: Path) -> list[str]:
                 "changed paths file must live under "
                 f"{expected_prefix}<task-id>.paths"
             )
-        paths.extend(changed_paths_from_file(file_path))
+        if getattr(args, "derived_paths", False):
+            # The producer emits literal Git paths, including names beginning with # or M.
+            paths.extend(shared_read_text(file_path).splitlines())
+        else:
+            paths.extend(changed_paths_from_file(file_path))
     if args.from_git:
         paths.extend(
             changed_paths_from_git(
@@ -316,7 +320,7 @@ def explicit_changed_paths(args: argparse.Namespace, root: Path) -> list[str]:
                 include_untracked=not args.ignore_untracked,
             )
         )
-    if not paths:
+    if not paths and not (getattr(args, "derived_paths", False) and args.changed_paths_files):
         fail(
             "no task changed paths supplied; pass --changed-paths-file "
             ".harness/evidence/<version>/stage-scope/<task-id>.paths or repeated --changed-path values"
@@ -705,7 +709,10 @@ def is_harness_runtime_state(path: str) -> bool:
     return True
 
 
-def allowed_for_stage(path: str, stage: str, version: str | None, module: str | None, submodule: str | None = None) -> bool:
+def allowed_for_stage(
+    path: str, stage: str, version: str | None, module: str | None,
+    submodule: str | None = None, *, test_only: bool = False,
+) -> bool:
     # `.harness/` is a git-ignored local tree and never belongs in the task
     # changed-path manifest being validated. Its task documents under
     # `.harness/tasks/` and `.harness/changes/` are classified below.
@@ -739,7 +746,7 @@ def allowed_for_stage(path: str, stage: str, version: str | None, module: str | 
             or relative.startswith("testing/")
         ):
             return True
-        return (
+        return not test_only and (
             is_test_artifact(path)
             or is_unified_test_entrypoint(path)
         )
@@ -755,6 +762,8 @@ def allowed_for_stage(path: str, stage: str, version: str | None, module: str | 
         if is_stage_doc_path(path) or is_review_report(path) or is_legacy_review_area(path) or is_module_boundary_sync(path, module) or is_architecture_doc(path):
             return False
         if is_test_artifact(path) or is_unified_test_entrypoint(path):
+            return test_only
+        if test_only:
             return False
         if path == "AGENTS.md":
             return False
@@ -771,6 +780,9 @@ def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", default=".")
     parser.add_argument("--stage", required=True, choices=sorted(STAGES))
+    parser.add_argument("--test-only", action="store_true", help="implementation delivers the requested tests")
+    parser.add_argument("--derived-paths", action="store_true",
+                        help="read literal baseline output, including a verified empty delta")
     parser.add_argument("--version")
     parser.add_argument("--module")
     parser.add_argument("--submodule")
@@ -804,8 +816,8 @@ def main() -> int:
     parser.add_argument(
         "--baseline-manifest",
         help=(
-            "testing-stage direct-content baseline manifest with selected full-content "
-            "copies under .harness/baselines/<version>/<task-id>-testing/manifest.json"
+            "baseline with selected file copies for the stage owning test code "
+            "(implementation for --test-only, otherwise testing)"
         ),
     )
     parser.add_argument(
@@ -819,8 +831,9 @@ def main() -> int:
         fail("--ignore-untracked applies only with --from-git")
     if args.git_diff_base and not args.from_git:
         fail("--git-diff-base applies only with --from-git")
-    if args.baseline_manifest and args.stage != "testing":
-        fail("--baseline-manifest applies only to the testing stage")
+    test_code_stage = "implementation" if args.test_only else "testing"
+    if args.baseline_manifest and args.stage != test_code_stage:
+        fail(f"--baseline-manifest applies only to the {test_code_stage} stage")
     if args.stage in {"proposal", "design", "testing", "acceptance"} and not (
         args.version and args.module
     ):
@@ -865,11 +878,11 @@ def main() -> int:
     violations: list[str] = []
     for path in paths:
         path_allowed = allowed_for_stage(
-            path, args.stage, args.version, args.module, args.submodule
+            path, args.stage, args.version, args.module, args.submodule, test_only=args.test_only
         )
         if (
             not path_allowed
-            and args.stage == "testing"
+            and args.stage == test_code_stage
             and rust_inline_test_only_change(root, path, baselines)
         ):
             path_allowed = True

@@ -14,6 +14,7 @@ import re
 import sys
 from pathlib import Path
 
+from task_manifest import concrete_review_evidence as concrete, validate_change_review
 from task_manifest import markdown_section, markdown_table
 from task_manifest import (
     TaskManifestError,
@@ -49,17 +50,6 @@ REQUIRED_DISCOVERY_CATEGORIES = {
     "test-adequacy",
 }
 ALWAYS_APPLICABLE_CATEGORIES = {"requirement-and-behavior", "test-adequacy"}
-GENERIC_EVIDENCE = {
-    "reviewed code",
-    "reviewed implementation",
-    "looks correct",
-    "tests pass",
-    "test passed",
-    "no issue",
-    "no issues",
-    "no defect",
-    "no defects",
-}
 
 
 def fail(message: str) -> None:
@@ -75,16 +65,6 @@ def read_text(path: Path) -> str:
 
 def non_empty(value: str) -> bool:
     return value.strip().lower() not in EMPTY_VALUES
-
-
-def concrete(value: str) -> bool:
-    normalized = re.sub(r"\s+", " ", value.strip().lower())
-    return (
-        non_empty(value)
-        and len(normalized) >= 12
-        and normalized not in GENERIC_EVIDENCE
-        and not re.search(r"<[^>]+>", normalized)
-    )
 
 
 def section_body(text: str, heading: str, path: Path) -> str:
@@ -333,6 +313,11 @@ def check_report(path: Path, text: str, root: Path) -> None:
             f"{path} Requirement Coverage change_ids must exactly match task.yaml: "
             f"{sorted(scope['change_ids'])}"
         )
+    if result == "accepted":
+        try:
+            validate_change_review(requirements, path)
+        except TaskManifestError as error:
+            fail(str(error))
     for index, row in enumerate(requirements, start=1):
         status = row["status"].lower()
         if status not in REVIEW_STATUSES:

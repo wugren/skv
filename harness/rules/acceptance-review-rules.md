@@ -2,11 +2,14 @@
 
 High-risk acceptance independently tries to falsify delivery correctness. Search for counterexamples to requested behavior; process closure, document agreement, and passing tests are supporting evidence, never proof. Standard uses [proportional review](task-entry-gate-rules.md#tier-default-flows).
 
+## Standalone Review
+For a review-only request, apply the static inspection method and relevant defect categories below directly to the requested scope. Trace behavior against requirements and callers, look for counterexamples, regressions and unnecessary additions, and check existing tests for blind spots. Report concrete findings by severity with file/line, triggering condition and impact. If none, say so and note coverage limits. Do not edit the reviewed code. Skip workflow activation, packets, independent-agent requirements, lifecycle checks, verdicts and report templates. Stop after reporting. The stage obligations below apply only to governed acceptance.
+
 ## Static Analysis Only
 Inspect current requirements, design, production/test code, callers/dependencies, and existing artifacts. Do not execute tests/builds/application code, start services, or make runtime probes. Read-only source, fingerprint, lifecycle, and report checks are allowed only if they do not invoke runtime verification. Missing/invalid evidence returns to testing; proposal/test-design corrections follow [Decision And Routing](#decision-and-routing).
 
 ## Independence And Review Order
-Use a separate subagent who did not implement or test under [Task Execution Rules](task-execution-rules.md#high-risk-stage-subtasks). Inspect primary sources before adopting summaries or prior conclusions. Generate failure hypotheses, search beyond changed lines where callers/state/interfaces expose defects, then record findings/categories before result selection. Check document consistency/lifecycle secondarily. Unavailable independent review is a blocker.
+Use a separate subagent who did not implement or test under [Task Execution Rules](task-execution-rules.md#high-risk-stage-subtasks). Apply [Independent Review](task-execution-rules.md#independent-review) to the full delivery. Record the two checks per change in Requirement Coverage and complete the categories before result selection. Check document consistency/lifecycle secondarily. Unavailable independent review is a blocker.
 
 For reviewed `refresh-documentation` follow-up, inspect the explanatory diff, checks, retained hashes/run validity, and consistency with unchanged requirements/code/tests. Retain unaffected category evidence; update findings/consistency/conclusion without replaying implementation review. Material/uncertain impact uses normal owning-stage return.
 
@@ -17,7 +20,7 @@ Exactly one row per category. `requirement-and-behavior` and `test-adequacy` alw
 
 | Category | Inspect for |
 |----------|-------------|
-| `requirement-and-behavior` | ambiguity, contradiction, missing/unintended behavior, invalid acceptance/non-goal boundaries, unnecessary changes to existing implementations |
+| `requirement-and-behavior` | ambiguity, contradiction, missing/unintended behavior, invalid acceptance/non-goal boundaries, unnecessary behavior or complexity in new and existing code |
 | `logic-and-control-flow` | wrong conditions/algorithms/branches, off-by-one, invalid assumptions, progress/termination failures |
 | `boundary-and-input` | empty/extreme/malformed inputs, numeric/encoding limits, validation order, trust boundaries |
 | `state-and-data-integrity` | illegal/partial transitions, ownership, stale/corrupt data, transaction boundaries, duplicate effects, idempotency |
@@ -38,11 +41,11 @@ Reuse valid task-scoped runs under [Unified Test Entry Rules](unified-test-entry
 ## Requirement And Document Review
 Every task `change_id` needs requirement coverage tied to concrete implementation evidence. Read supplied issue behavior/acceptance conditions directly; internally consistent documents/code/tests that narrow that outcome cannot pass. Inspect whether design is sound as well as followed, and whether testing sources agree with delivery and can detect defects. Shared invalid assumptions cannot be accepted merely because sources agree. With no designed tests, assess validation adequacy without requiring a skipped testing receipt/plan/run.
 
-For adjustments to an existing implementation, acceptance MUST review whether changes are necessary to satisfy the task requirements. Identify avoidable structural changes, abstractions, refactoring, and unrelated edits under `requirement-and-behavior`, citing concrete changes and why they are unnecessary. Findings require `needs changes` and return to the responsible design or implementation stage under [Decision And Routing](#decision-and-routing).
+For new code and changes to existing code, report excess behavior, abstractions, refactoring or unrelated edits under `requirement-and-behavior`. Cite the specific change and a simpler approach preserving the contract. Even if tests pass, return these findings to design or implementation under [Decision And Routing](#decision-and-routing).
 
 ## Decision And Routing
 - Any `proposal.md` problem, including confirmed test design, first records a blocking requirement finding and `rejected`. Explain the problem/proposed correction and wait for explicit user confirmation; do not edit proposal, complete, or automatically return.
-- Otherwise, in-scope defects yield `needs changes`: design defects → design; missing behavior/production defects against adequate sources → implementation; weak/missing/stale/inconsistent test code/docs/wiring/metadata/evidence for confirmed cases → testing. These repairs need no new approval. Misimplemented assertions are testing defects; changing confirmed expectations is a proposal finding.
+- In-scope defects yield `needs changes`. Return design defects to design, implementation defects to implementation, and execution, metadata or evidence defects to testing. For [Test-Only Delivery](test-design-rules.md#test-only-delivery), implementation owns delivered tests, assertions, fixtures and registration. Report product defects without expanding scope. For ordinary deliveries testing owns test repairs. These repairs need no new approval. Changing confirmed expectations is a proposal finding.
 - Pure explanatory design corrections may use `refresh-documentation` under [Corrections and Stops](task-execution-rules.md#corrections-and-stops); testing-document findings always return to testing. Acceptance itself does not repair stage artifacts.
 - `accepted` requires every category passing or concretely not-applicable, every change covered, no blocking findings, and consistency passing for present sources and documentation amendments.
 - Also use `rejected` for abandonment/re-scope or an invalid baseline requiring a user decision. Keep unfinished state until resolved.

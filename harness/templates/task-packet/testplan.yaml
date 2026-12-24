@@ -1,9 +1,10 @@
 # Instantiate only when proposal has a user-confirmed Test Design. Preserve its case IDs, targets, tags, levels, change bindings, and assertions; add execution wiring here. New/changed cases return to proposal for user confirmation.
+# For test_only: true execute the tests delivered in implementation. Keep default compiler build directories.
 # Finish all confirmed test generation and runner registration before executing tests.
 # Commands select only confirmed cases, with explicit filters for existing suites.
 # After test or production implementation repairs, rerun the complete task-scoped all selection.
 schema_version: 1
-# Required completed-testing metadata unless a versioned local exception applies. Generate after production code exists.
+# Required completed-testing metadata unless a versioned local exception applies. Generate after implementation.
 task_manifest: task.yaml
 risk_profile: risk-profile.yaml
 api_impact:
@@ -47,13 +48,13 @@ contract_checks:
 #       assertion: repository-consumers-compile
 #       name: compile affected repository consumers without running tests
 #       change_ids: ["CHG-example"]
-#       run: ["cargo", "test", "-p", "<package>", "--no-run", "--all-targets"]
+#       run: ["cargo", "test", "--manifest-path", "src/Cargo.toml", "-p", "<package>", "--no-run", "--all-targets"]
 #     - id: documentation-examples
 #       kind: documentation-examples
 #       assertion: documentation-examples-compile
 #       name: compile and run doctests or a repository-defined README compile fixture
 #       change_ids: ["CHG-example"]
-#       run: ["cargo", "test", "-p", "<package>", "--doc"]
+#       run: ["cargo", "test", "--manifest-path", "src/Cargo.toml", "-p", "<package>", "--doc"]
 defaults:
   # Repository-relative directory; applies to level and contract commands.
   workdir: .

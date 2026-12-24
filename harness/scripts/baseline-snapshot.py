@@ -138,9 +138,9 @@ def tracked_paths(root: Path) -> set[str]:
 
 
 def modified_tracked_paths(root: Path) -> set[str]:
-    unstaged = nul_paths(git_bytes(root, ["diff", "--name-only", "-z", "--"]))
+    unstaged = nul_paths(git_bytes(root, ["diff", "--no-renames", "--name-only", "-z", "--"]))
     staged = nul_paths(
-        git_bytes(root, ["diff", "--cached", "--name-only", "-z", "--"])
+        git_bytes(root, ["diff", "--cached", "--no-renames", "--name-only", "-z", "--"])
     )
     return eligible_paths(root, unstaged | staged)
 
@@ -401,6 +401,7 @@ def capture_hybrid(
     payload = {
         "schema": 5,
         "kind": WORKTREE_BASELINE_KIND,
+        "head": git_text(root, ["rev-parse", "--verify", "HEAD"], required=False),
         "task_id": task_id,
         "task_manifest": task_binding(root, raw_task),
         "ignore_rules": ignore_binding(root, tracked, untracked),
@@ -508,6 +509,18 @@ def hybrid_changed_paths(
         if payload.get("schema") == 5
         else tracked_paths(root)
     )
+    # A commit during the stage must not hide clean-to-clean changes.
+    if "head" in payload:
+        head = git_text(root, ["rev-parse", "--verify", "HEAD"], required=False)
+        before = payload["head"]
+        if before != head:
+            if before:
+                if not re.fullmatch(r"[0-9a-f]{40,64}", str(before)) or not head:
+                    fail("cannot compare the captured Git revision to HEAD")
+                delta = git_bytes(root, ["diff", "--no-renames", "--name-only", "-z", before, head, "--"])
+                current_tracked.update(eligible_paths(root, nul_paths(delta)))
+            else:
+                current_tracked.update(tracked_paths(root))
     current_untracked = untracked_paths(root)
     baseline_tracked = records_by_path(payload.get("tracked"), "tracked")
     baseline_untracked = records_by_path(payload.get("untracked"), "untracked")
@@ -542,6 +555,8 @@ def hybrid_changed_paths(
 
 
 def write_changed_paths(root: Path, raw_output: str, paths: list[str]) -> Path:
+    if any(path.splitlines() != [path] or path != path.strip() for path in paths):
+        fail("changed path cannot be represented unambiguously in the line-based manifest")
     relative, output = repo_path(root, raw_output, "changed paths output")
     if not relative.startswith(".harness/evidence/") or not relative.endswith(
         ".paths"

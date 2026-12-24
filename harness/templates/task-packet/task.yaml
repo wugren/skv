@@ -1,8 +1,10 @@
 schema_version: 1
 
-# Every task creates this manifest plus proposal.md before user confirmation.
+# Every governed task creates this manifest plus proposal.md before user confirmation.
 # Replace pending with the user-confirmed standard or high-risk tier.
 workflow_tier: pending
+# Uncomment only when all requested code changes are tests.
+# test_only: true
 
 # Canonical task identity. Other task artifacts reference this file instead of
 # asking agents to repeat these values on checker command lines.
@@ -35,7 +37,7 @@ lifecycle_state: lifecycle.json
 
 # Canonical changed-path evidence. Confirmed standard tasks generate it
 # from the required working-tree baseline at completion. High-risk stages use
-# the same mechanism when their active flow requires it. Capture copies only
+# the same mechanism with an automatic baseline per stage. Capture copies only
 # tracked files already dirty before the task and existing eligible untracked
 # files; harness/, .harness/, docs/, and ignored paths are excluded. It is evidence, not filesystem
 # authorization.

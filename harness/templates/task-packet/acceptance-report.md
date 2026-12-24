@@ -14,17 +14,18 @@ artifacts; never execute tests, builds, application/services, or runtime probes.
 In evidence rows distinguish static observations from prior execution evidence.
 Any proposal-document problem requires rejected and explicit user confirmation.
 Otherwise use needs changes and return implementation defects to implementation,
-test implementation/execution defects to testing, without another confirmation. -->
+including delivered test code when test_only is true. Return execution defects and ordinary test defects to testing without another confirmation. -->
 
 ## Requirement Coverage
-| change_id | Requirement or Boundary | Source | Implementation Evidence | Finding | Status |
-|-----------|-------------------------|--------|-------------------------|---------|--------|
-| CHG-example | required behavior or boundary | `proposal.md` section or item | concrete production path/symbol/runtime evidence | no requirement defect or missing behavior | pass / fail |
+<!-- Follow harness/rules/task-execution-rules.md#independent-review. Complete the fresh pass before accepting. Each change needs distinct concrete evidence in both review columns. -->
+| change_id | Requirement or Boundary | Source | Implementation Evidence | Counterexample | Removal Check | Finding | Status |
+|-----------|-------------------------|--------|-------------------------|----------------|---------------|---------|--------|
+| CHG-example | required behavior or boundary | `proposal.md` section or item | concrete production path/symbol/runtime evidence | <failure scenario and source that rules it out or exposes it> | <what breaks if simplified or why no edit is needed> | <finding or outcome> | pass / fail |
 
 ## Independent Defect Discovery
 | Category | Applicable Scope | Evidence Inspected | Adversarial Check | Finding or Not-Applicable Reason | Status |
 |----------|------------------|--------------------|-------------------|----------------------------------|--------|
-| requirement-and-behavior | requested behavior, boundaries, and necessity of changes to existing implementations | concrete proposal rows and implementation paths | search for ambiguity, missing/unintended behavior, counterexamples, and unnecessary structural changes, abstractions, refactoring, or unrelated edits | concrete finding or no defect found | pass / fail |
+| requirement-and-behavior | requested behavior, boundaries, and necessity of new and changed behavior | concrete proposal rows and implementation paths | search for ambiguity, missing/unintended behavior, counterexamples, and unnecessary structural changes, abstractions, refactoring, or unrelated edits | concrete finding or no defect found | pass / fail |
 | logic-and-control-flow | changed and behavior-critical control paths | concrete symbols/call paths | challenge conditions, algorithms, branches, assumptions, and termination | concrete finding or no defect found | pass / fail / not-applicable |
 | boundary-and-input | externally supplied or derived inputs | concrete validation/parsing paths | exercise malformed, empty, extreme, encoded, and trust-boundary cases | concrete finding or task-specific not-applicable reason | pass / fail / not-applicable |
 | state-and-data-integrity | affected state and persistence | concrete owners/transitions/transactions | challenge illegal, partial, duplicate, stale, retry, and idempotency states | concrete finding or task-specific not-applicable reason | pass / fail / not-applicable |

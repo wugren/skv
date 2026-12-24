@@ -2,13 +2,21 @@
 
 Proposal owns case design and explicit user confirmation. High-risk keeps the coverage contracts below; standard applies them proportionately without downstream testing documents.
 
+## Test-Only Delivery
+When the entire code request is to add or change tests, set `test_only: true` in `task.yaml` before confirmation. Use the usual tier criteria. Running existing tests alone is a [direct task](task-entry-gate-rules.md#direct-tasks). Mixed product and test changes use ordinary ownership.
+
+- List the requested tests once in `## Test Design` as the deliverables. Bind at least one `planned` case to each change. Confirm their scenarios and expected behavior once. Never add tests to test the tests or use `None` to skip execution.
+- Implement the confirmed tests, necessary fixtures and test registration during implementation. For standard work, run those tests directly as targeted verification.
+- For high-risk work, design describes the test files and dependencies. Testing only maps the same case IDs to the delivered tests in `testplan.yaml`, runs that selection through the unified entrypoint and records results. Skip test generation in testing.
+- These ownership rules override the ordinary handoff and repair rules below. Return faulty test code, fixtures or registration to implementation, and execution metadata or evidence to testing. Rerun the delivered selection after repair. Report product bugs without changing production code or weakening expectations. Changes to agreed cases require proposal reconfirmation.
+
 ## Proposal Applicability
 Derive cases from requirements, user/business scenarios, supported inputs, observable outcomes, acceptance, and material risks. Existing sources clarify current behavior/feasibility; private methods, branches, and tentative implementation do not determine requirement coverage. Concrete fixtures, targets, consumer files, mocks, injection, commands, and branch/coverage analysis belong downstream.
 
 Always keep `## Test Design` with requirement scenarios/assertions/levels/gaps. No designed tests uses `None: <concrete reason>`, never a placeholder table; high-risk then skips testing/artifacts/receipt for independent acceptance. No execution evidence or testing-stage artifact is required before confirmation.
 
 ## Proposal Test Handoff
-Testing implements only confirmed cases/assertions/levels/coverage decisions. It may refine fixtures, input samples within confirmed domains, mocks, injection, functions, commands, and wiring; multiple checks may implement one case without reconfirmation. New/changed scenarios, assertions, levels, or coverage decisions return to proposal for explicit confirmation, never silent invention. Production-design problems return to design; production defects to implementation. Execution/repair order belongs to [Testing Document Rules](testing-doc-rules.md#generation-execution-and-repair).
+For ordinary deliveries, testing implements only confirmed cases/assertions/levels/coverage decisions. It may refine fixtures, input samples within confirmed domains, mocks, injection, functions, commands, and wiring; multiple checks may implement one case without reconfirmation. New/changed scenarios, assertions, levels, or coverage decisions return to proposal for explicit confirmation, never silent invention. Production-design problems return to design; production defects to implementation. Execution/repair order belongs to [Testing Document Rules](testing-doc-rules.md#generation-execution-and-repair).
 
 ## Level Contracts
 Proposal selects behavior boundaries/outcomes; downstream testing inspects code and supplies runnable evidence. Cover affected behavior/material risks, reuse valid existing tests/current revision-bound coverage reports, and record specific gaps rather than inventories of unchanged logic.
@@ -16,7 +24,7 @@ Proposal selects behavior boundaries/outcomes; downstream testing inspects code 
 ### Unit
 Changed logic with external dependencies mocked/stubbed: relevant success, failure, boundary, and invariant outcomes. Critical security/data/concurrency/recovery/cleanup paths need explicit coverage or specific gap reasons. Branch inspection/tools may supply evidence; no blanket unaffected-branch inventory.
 
-Every new unit test belongs in a dedicated test file/directory/test-only package. Existing Rust `#[cfg(test)]` items count as test code, but never add new inline test bodies in production files. Testing-stage production-path edits require mechanical proof they stay inside an existing such item, with selected-file baseline evidence. This is stage evidence, not filesystem permission.
+Every new unit test belongs in a dedicated test file/directory/test-only package. Existing Rust `#[cfg(test)]` items count as test code, but never add new inline test bodies in production files. Production-path edits by the stage owning test code require mechanical proof they stay inside an existing such item, with selected-file baseline evidence. This is stage evidence, not filesystem permission.
 
 ### DV (single-module runnable verification)
 Real internal wiring across submodules. Cover affected main/failure workflows and relevant lifecycle/configuration/persisted-state recovery; no branch-level or neighboring-contract duplication.

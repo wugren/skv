@@ -40,6 +40,7 @@ Risk profile: not-created (replace with ./risk-profile.yaml only after high-risk
 - Explicit non-goals:
 
 ## Test Design
+<!-- For test_only: true list only the requested tests here. Run those same cases without designing tests for them. -->
 <!-- Apply harness/rules/test-design-rules.md here before user confirmation. Derive scenarios and observable outcomes from proposal requirements, including relevant success/failure/boundary/invariant and compatibility expectations. design_source cites the proposal item; target names behavior. Fixtures, mocks, injection locations, test functions, and commands are downstream details. -->
 <!-- Keep this section. Complete the table, or remove the table and write None: <concrete reason> when no tests are designed. Only an explicit no-test decision lets implementation skip testing and enter independent acceptance. -->
 | id | change_ids | design_source | target | case_types | element_types | level | status | assertion | reason |

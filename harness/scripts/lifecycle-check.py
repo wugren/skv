@@ -79,6 +79,8 @@ def task_binding_payload(
         "delivery_dependencies",
     )
     payload = {field: task.get(field) for field in fields}
+    if task.get("test_only"):
+        payload["test_only"] = True
     changes = task.get("changes")
     if not isinstance(changes, list):
         fail("task binding requires canonical changes")
@@ -284,13 +286,17 @@ def delivery_snapshot(root: Path, task: dict[str, object]) -> dict[str, str]:
             continue
         if not scope.in_scope_paths(name, paths):
             continue
-        if not scope.allowed_for_stage(name, "implementation", str(task.get("version")), str(task.get("packet_module")), str(task.get("task_name"))):
+        # A test-only delivery binds its tests as well as scoped production inputs.
+        delivered_test = task.get("test_only") and (scope.is_test_artifact(name) or scope.is_unified_test_entrypoint(name))
+        if not delivered_test and not scope.allowed_for_stage(
+            name, "implementation", str(task.get("version")), str(task.get("packet_module")), str(task.get("task_name"))
+        ):
             continue
         path = root / name
         if path.is_symlink():
             snapshot[name] = sha256_bytes(os.fsencode(os.readlink(path)))
         elif path.is_file():
-            if path.suffix == ".rs":
+            if path.suffix == ".rs" and not task.get("test_only"):
                 projection, _ = scope.rust_production_projection(shared_read_text(path))
                 snapshot[name] = sha256_bytes(projection.encode("utf-8"))
             else:

@@ -8,6 +8,9 @@ High-risk testing implements/executes confirmed proposal cases after implementat
 - Reference `Risk profile: ./risk-profile.yaml` and implement applicable `required_checks`. Link design-owned consumer closure and machine run artifacts; do not copy Trigger Matrices, consumer inventories, coverage, commands, or results into Markdown.
 
 ## Generation, Execution, and Repair
+For `test_only: true`, [Test-Only Delivery](test-design-rules.md#test-only-delivery) overrides generation, ownership and repairs here. Bind the implemented cases to the plan, execute step 2 and record evidence. Do not write or modify tests in this stage.
+
+For ordinary deliveries:
 1. Inspect confirmed proposal cases, active design, and delivered code. Generate every confirmed automated case, fixture, binding, and unified-entrypoint registration before any execution; never interleave generation with trial runs.
 2. Execute the complete confirmed selection together through `<module>/<task-name> all --task <packet>/task.yaml` under [Unified Test Entry Rules](unified-test-entry-rules.md#execution-contract). Filter unrelated cases from existing suites. Contract checks must implement confirmed obligations; preserve manual/disabled/gap decisions.
 3. Repair defective tests/fixtures/wiring/metadata without weakening assertions, disabling cases, or changing confirmed outcomes/levels/coverage. Finish repairs, then rerun the same complete task selection.
@@ -15,7 +18,7 @@ High-risk testing implements/executes confirmed proposal cases after implementat
 5. Missing/incorrect case design returns to proposal for explicit reconfirmation; contradictory/missing production design returns to design. Neither permits unconfirmed tests.
 
 ## Completion
-- The testing owner continuously owns case implementation, metadata/registration, execution, and integration. Do not split these sequential steps into subtasks absent a concrete independent-work/scale benefit; use the AGENTS mapping for delegated work.
+- For ordinary deliveries the testing owner continuously owns case implementation, metadata/registration, execution, and integration. Do not split these sequential steps into subtasks absent a concrete independent-work/scale benefit; use the AGENTS mapping for delegated work.
 - Every implemented `change_id` needs direct validation or an explicit gap; apply [Test Design Rules](test-design-rules.md) and link the unified evidence instead of duplicating their schemas here. Issue-driven verification stays focused on issue behavior under the entry rule.
 - Bugfixes need red-green evidence bound to the bugfix change or a concrete infeasibility reason. Reproduce against a pre-fix snapshot only after all confirmed tests are generated; the final complete `all` run must pass on the repaired delivery.
 - Baselines are project-local generated state; never commit `.harness/` or create synthetic Git baselines with `GIT_INDEX_FILE`, `git read-tree`, `git write-tree`, or `git commit-tree`.

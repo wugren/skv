@@ -28,11 +28,11 @@ from pathlib import Path
 
 from task_manifest import TaskManifestError, parse_task_manifest, test_run_directory
 from task_manifest import content_digest, invalidate_validation_content, read_json, validation_content
-from task_manifest import confirmed_proposal, proposal_test_design, missing_testplan_exception
+from task_manifest import confirmed_proposal, proposal_test_design, validate_proposal_cases, missing_testplan_exception
 
 
 STAGES = {"proposal", "design", "implementation", "testing", "acceptance"}
-PROFILES = {"pre-edit", "completion", "scaffold"}
+PROFILES = {"pre-edit", "review", "completion", "scaffold"}
 TASK_NAME_RE = re.compile(r"^\d{3,}-[a-z0-9][a-z0-9_.-]*$")
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 CHANGE_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
@@ -41,7 +41,7 @@ TOP_LEVEL_FIELDS = {
     "proposal", "design", "testing", "testplan", "acceptance_report",
     "completion_report", "change_record",
     "risk_profile", "lifecycle_state", "changed_paths_file",
-    "baseline_manifest", "testplan_exception", "delivery_dependencies",
+    "baseline_manifest", "testplan_exception", "delivery_dependencies", "test_only",
 }
 CHANGE_SCALARS = {"id", "target_module", "changed_paths_file"}
 CHANGE_LISTS = {"scope_paths"}
@@ -209,13 +209,17 @@ def hybrid_baseline_relative(task: dict[str, object]) -> str:
     ).as_posix()
 
 
+def owns_test_code(task: dict[str, object]) -> bool:
+    return task["stage"] == ("implementation" if task.get("test_only") else "testing")
+
+
 def testing_baseline_relative(task: dict[str, object]) -> str:
     explicit = task.get("baseline_manifest")
     return str(explicit) if explicit not in {None, ""} else hybrid_baseline_relative(task)
 
 
 def baseline_copy_paths(root: Path, task: dict[str, object]) -> list[str]:
-    if task["stage"] != "testing":
+    if not owns_test_code(task):
         return []
     result: list[str] = []
     for value in context_changed_paths(task):
@@ -228,7 +232,7 @@ def baseline_copy_paths(root: Path, task: dict[str, object]) -> list[str]:
 
 def baseline_pre_edit_command(root: Path, manifest: Path, task: dict[str, object]) -> list[str]:
     baseline = hybrid_baseline_relative(task)
-    script = root / "harness" / "scripts" / "baseline-snapshot.py"
+    script = sibling_script(root, "baseline-snapshot")
     task_relative = manifest.relative_to(root).as_posix()
     if safe_repo_path(root, baseline, "repository baseline manifest").is_file():
         return [
@@ -250,7 +254,7 @@ def baseline_completion_command(root: Path, manifest: Path, task: dict[str, obje
     if output in {None, ""}:
         fail(f"{task['stage']} completion requires top-level changed_paths_file")
     return [
-        sys.executable, str(root / "harness" / "scripts" / "baseline-snapshot.py"),
+        sys.executable, str(sibling_script(root, "baseline-snapshot")),
         "diff", "--root", str(root),
         "--manifest", hybrid_baseline_relative(task),
         "--task", manifest.relative_to(root).as_posix(),
@@ -290,7 +294,8 @@ def run_standard_checks(
     task: dict[str, object], timings: list[dict[str, object]],
 ) -> int:
     try:
-        proposal_test_design(confirmed_proposal(manifest, task))
+        proposal = confirmed_proposal(manifest, task)
+        validate_proposal_cases(proposal, {change.get("id") for change in task["changes"]})
     except (TaskManifestError, OSError) as error:
         fail(str(error))
     baseline, baseline_path, changed = standard_evidence_paths(root, task)
@@ -311,6 +316,8 @@ def run_standard_checks(
              str(manifest.parent / str(task.get("completion_report") or "completion-report.md")),
              "--root", str(root)],
         ]
+        if args.profile == "review":
+            commands[-1].append("--review")
     # These depend on the live working tree/report; never cache their success.
     # Completion review depends on successful baseline comparison, so fail fast.
     for command in commands:
@@ -382,14 +389,16 @@ def checker_cache_key(
                 if argument == "--changed-paths-file":
                     changed = safe_repo_path(root, command[index + 1], "changed paths")
                     paths.update((changed, changed.with_name(changed.name + ".meta.json")))
-                    for value in scope.changed_paths_from_file(changed):
+                    values = (changed.read_text(encoding="utf-8").splitlines()
+                              if "--derived-paths" in command else scope.changed_paths_from_file(changed))
+                    for value in values:
                         # Resolve every listed path just as the checker does.
                         relative = scope.canonical_repo_path(root, value)
                         resolved_paths[value] = relative
                         # Ordinary scope checks depend on the canonical path,
                         # not file contents. Only mixed Rust validation reads it.
                         if (
-                            options.get("--stage") == "testing"
+                            options.get("--stage") == ("implementation" if "--test-only" in command else "testing")
                             and relative.endswith(".rs")
                             and not scope.allowed_for_stage(
                                 relative, "testing", options.get("--version"),
@@ -721,6 +730,8 @@ def path_in_declared_scope(path: str, scopes: list[str]) -> bool:
 
 def write_paths(root: Path, value: str, paths: list[str]) -> None:
     destination = safe_repo_path(root, value, "changed_paths_file")
+    if not destination.is_relative_to(root / ".harness/evidence") or destination.suffix != ".paths":
+        fail("target changed_paths_file must be a .paths file under .harness/evidence/")
     destination.parent.mkdir(parents=True, exist_ok=True)
     destination.write_text("".join(f"{path}\n" for path in sorted(set(paths))), encoding="utf-8")
 
@@ -735,7 +746,7 @@ def partition_implementation_paths(root: Path, task: dict[str, object]) -> None:
     changed = [
         line.strip().replace("\\", "/")
         for line in full_path.read_text(encoding="utf-8").splitlines()
-        if line.strip() and not line.lstrip().startswith("#")
+        if line.strip()
     ]
     groups = target_groups(task)
     outputs: dict[str, str] = {}
@@ -769,11 +780,20 @@ def partition_implementation_paths(root: Path, task: dict[str, object]) -> None:
         write_paths(root, output, selected + unassigned)
 
 
+def prepare_stage_scope(root: Path, manifest: Path, task: dict[str, object]) -> None:
+    baseline = hybrid_baseline_relative(task)
+    if not safe_repo_path(root, baseline, "stage baseline").is_file():
+        fail(f"{task['stage']} requires its task-bound pre-edit baseline before changes")
+    if not run(baseline_completion_command(root, manifest, task), dry_run=False):
+        fail("stage baseline comparison failed")
+    materialize_stage_scope_sidecars(root, task)
+
+
 def materialize_stage_scope_sidecars(root: Path, task: dict[str, object]) -> None:
     if task["stage"] == "implementation":
         partition_implementation_paths(root, task)
     baseline = None
-    if task["stage"] == "testing":
+    if owns_test_code(task):
         candidate = testing_baseline_relative(task)
         if safe_repo_path(root, candidate, "testing baseline manifest").is_file():
             baseline = candidate
@@ -808,10 +828,12 @@ def materialize_stage_scope_sidecars(root: Path, task: dict[str, object]) -> Non
 
 def stage_scope_commands(root: Path, task: dict[str, object]) -> list[list[str]]:
     base = command_prefix(root, "stage-scope-check.py") + [
-        "--stage", str(task["stage"]),
+        "--stage", str(task["stage"]), "--derived-paths",
         *identity_args(task),
     ]
-    if task["stage"] == "testing":
+    if task.get("test_only"):
+        base.append("--test-only")
+    if owns_test_code(task):
         baseline = testing_baseline_relative(task)
         if safe_repo_path(root, baseline, "testing baseline manifest").is_file():
             base += ["--baseline-manifest", baseline]
@@ -878,6 +900,7 @@ def build_commands(root: Path, manifest: Path, task: dict[str, object], profile:
             commands.append(approved_design_schema)
         if stage == "implementation":
             commands.append(approved_design_schema)
+        commands.append(baseline_pre_edit_command(root, manifest, task))
         return commands
 
     if stage != "acceptance":
@@ -933,7 +956,7 @@ def main() -> int:
     if args.profile == "scaffold" and args.task:
         parser.error("--profile scaffold audits the repository and does not accept --task")
     if args.profile != "scaffold" and not args.task:
-        parser.error("--task is required for pre-edit and completion")
+        parser.error("--task is required for pre-edit and completion or review")
 
     started = time.perf_counter()
     timings: list[dict[str, object]] = []
@@ -1000,21 +1023,25 @@ def run_checks(args: argparse.Namespace, timings: list[dict[str, object]]) -> in
         fail("workflow_tier must be confirmed standard or high-risk before task checks")
     if task.get("workflow_tier") == "standard":
         return run_standard_checks(args, root, manifest, task, timings)
+    if args.profile == "review":
+        fail("--profile review applies only to standard tasks")
     task = parse_task(manifest)
     if args.profile == "completion" and task["stage"] in {"design", "implementation", "testing"}:
         validate_scope_bindings(manifest, task)
     if args.profile == "pre-edit" and task["stage"] == "implementation":
         validate_scope_bindings(manifest, task)
     if args.profile == "completion" and not args.dry_run:
-        materialize_stage_scope_sidecars(root, task)
+        prepare_stage_scope(root, manifest, task)
     commands = build_commands(root, manifest, task, args.profile)
     checker_versions: dict[Path, dict[str, str]] = {}
     with validation_content():
-        failures = sum(
-            not run_cached(root, manifest, task, command, dry_run=args.dry_run,
-                           checker_versions=checker_versions, timings=timings)
-            for command in commands
-        )
+        failures = 0
+        for command in commands:
+            if failures and Path(command[1]).name.startswith("baseline-snapshot"):
+                continue
+            if not run_cached(root, manifest, task, command, dry_run=args.dry_run,
+                              checker_versions=checker_versions, timings=timings):
+                failures += 1
     if failures:
         print(f"harness-check: FAILED ({failures} command(s) failed)", file=sys.stderr)
         return 1

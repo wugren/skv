@@ -10,6 +10,7 @@ import json
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 
@@ -81,6 +82,27 @@ def write_stage(task_path: Path, stage: str, *, pending: bool = False) -> None:
     temporary = task_path.with_name(task_path.name + ".tmp")
     temporary.write_text(updated, encoding="utf-8")
     temporary.replace(task_path)
+
+
+def retire_stage_baselines(root: Path, task_path: Path, task: dict[str, object], target: str) -> None:
+    """Preserve earlier attempts without comparing new work to a previous stage entry."""
+    if target == task["stage"] or not (root / ".harness/baselines").is_dir():
+        return
+    base = root / ".harness/baselines"
+    for stage in STAGES[STAGES.index(target):]:
+        folder = base / str(task["version"]) / f"{task['task_name']}-{stage}"
+        if not folder.exists():
+            continue
+        if folder.resolve() != folder or not folder.is_relative_to(base):
+            fail(f"unsafe stage baseline directory: {folder}")
+        manifest = folder / "manifest.json"
+        try:
+            binding = json.loads(manifest.read_text(encoding="utf-8"))["task_manifest"]
+        except (KeyError, OSError, ValueError, TypeError) as error:
+            fail(f"cannot verify stage baseline {manifest}: {error}")
+        if binding != {"path": task_path.relative_to(root).as_posix()}:
+            fail(f"stage baseline belongs to a different task: {manifest}")
+        folder.rename(folder.with_name(f"{folder.name}-{uuid.uuid4().hex}"))
 
 
 def run_document_checks(root: Path, task: dict[str, object], stage: str) -> None:
@@ -253,6 +275,7 @@ def main() -> int:
         if count != 1:
             fail(f"{document} must contain exactly one valid status field")
         drafts.append((document, text[:front.start(1)] + metadata + text[front.end(1):]))
+    retire_stage_baselines(root, task_path, task, args.to)
     lifecycle.clear_from(task_path, task, args.to)
     for document, text in drafts:
         document.write_text(text, encoding="utf-8")

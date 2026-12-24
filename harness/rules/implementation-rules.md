@@ -3,7 +3,7 @@
 Applies to high-risk implementation, bugfixes, and production-code changes. Standard tasks use [Task Entry Gate Rules](task-entry-gate-rules.md#tier-default-flows).
 
 ## Harness Maintenance
-Harness rule and tooling maintenance uses [Direct Harness Maintenance](task-entry-gate-rules.md#direct-harness-maintenance) and is exempt from these implementation-stage requirements. This includes checker scripts, the unified test entrypoint, durable templates, and supporting configuration. Product test code remains a testing artifact; instantiated evidence and runtime state under `.harness/` remain outside project changed-path manifests.
+Harness rule and tooling maintenance uses [Direct Harness Maintenance](task-entry-gate-rules.md#direct-harness-maintenance) and is exempt from these implementation-stage requirements. This includes checker scripts, the unified test entrypoint, durable templates, and supporting configuration. Product test code follows stage ownership below; instantiated evidence and runtime state under `.harness/` remain outside project changed-path manifests.
 
 ## Required Inputs
 - Select the active packet under [Task Entry Gate Rules](task-entry-gate-rules.md#task-packet-selection).
@@ -11,19 +11,20 @@ Harness rule and tooling maintenance uses [Direct Harness Maintenance](task-entr
 - Keep the active stage, targets, change ids, and Scope Paths in canonical `task.yaml`, with task-level `risk-profile.yaml`.
 
 ## Entry Checks
-- When preparation evidence is useful, run `UV_CACHE_DIR=.harness/uv-cache uv run --active python ./harness/scripts/harness-check.py --task <packet>/task.yaml --profile pre-edit`.
+- Before implementation edits, run `UV_CACHE_DIR=.harness/uv-cache uv run --active python ./harness/scripts/harness-check.py --task <packet>/task.yaml --profile pre-edit`.
 - This profile checks approved proposal/design, risk profile, and direct task/design mappings. `task-transition.py` records design approval after its checks pass; approved status alone does not prove coverage.
 - Resolve missing coverage through the return routes below before coding.
 
 ## Execution
-- Make the minimum production change satisfying the proposal/design and current request. For issue-driven work, follow [GitHub Issue Execution Priority](task-entry-gate-rules.md#github-issue-execution-priority); recheck the issue after material discoveries or design deviations.
+- Apply [Minimum Sufficient Change](task-execution-rules.md#minimum-sufficient-change) before coding and at handoff. If the approved design requires unnecessary complexity, return to the design stage for simplification. For issue-driven work, follow [GitHub Issue Execution Priority](task-entry-gate-rules.md#github-issue-execution-priority); recheck the issue after material discoveries or design deviations.
 - Follow `## File-Level Implementation Sequence` in dependency order. When child tasks are useful, give each the relevant proposal/design excerpts, child design, `change_id`, interfaces, and likely files; additional file access remains allowed.
 - Update traceability when useful if actual impact materially differs from `Scope Paths`.
-- Prefer post-implementation test work; combined or supporting edits are allowed when useful.
+- For `test_only: true`, implement only the requested tests, fixtures and registration under [Test-Only Delivery](test-design-rules.md#test-only-delivery). Include their paths in the implementation scope and snapshot. Leave execution to testing.
+- For ordinary deliveries, keep production edits in implementation. Plan test changes here when useful, then make them in testing, including fixtures and runner registration. Split mixed edits before stage completion.
 - Match surrounding style. Avoid unrelated refactoring, formatting, renaming, comment rewrites, features, or cleanup. Remove only artifacts made unused by this change; record unrelated defects as follow-up or residual risk.
 
 ## Verification
-- Implementation completion records a content and membership fingerprint of implementation-owned delivery files, independently of testing. Later receipt validation rejects production changes even when testing is explicitly skipped; return to implementation and renew dependent evidence. Test-only files and existing Rust test items may change during testing.
+- Implementation completion records a content and membership fingerprint of implementation-owned delivery files, independently of testing. Later receipt validation rejects production changes even when testing is explicitly skipped; return to implementation and renew dependent evidence. Only ordinary deliveries may change test files and existing Rust test items during testing.
 - A repository may prohibit proactive implementation validation except when the user asks, debugging needs evidence, or task docs/local rules require it.
 - Rust: run `cargo fmt` only on explicit user request or repo-local requirement.
 

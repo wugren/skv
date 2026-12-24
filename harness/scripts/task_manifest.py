@@ -56,7 +56,19 @@ def confirmed_proposal(task_path: Path, task: dict[str, object]) -> Path:
 
 
 def proposal_test_design(path: Path) -> list[dict[str, object]]:
-    """Read the explicit user-confirmed case contract, including no-test decisions."""
+    """Read the case contract. A test-only delivery must actually run its cases."""
+    cases = _read_proposal_cases(path)
+    manifest = path.with_name("task.yaml")
+    if manifest.is_file():
+        task = parse_task_manifest(manifest)
+        if task.get("test_only"):
+            planned = {cid for case in cases if case["status"] == "planned" for cid in case["change_ids"]}
+            if not planned or any(change["id"] not in planned for change in task["changes"]):
+                raise TaskManifestError(f"{path} test_only requires planned tests for every requested change")
+    return cases
+
+
+def _read_proposal_cases(path: Path) -> list[dict[str, object]]:
     text = markdown_prose(read_text(path))
     sections = re.findall(r"(?m)^## Test Design[ \t]*$", text)
     if len(sections) != 1:
@@ -111,6 +123,24 @@ def proposal_test_design(path: Path) -> list[dict[str, object]]:
             raise TaskManifestError(f"{path} test design requires concrete {field}")
         rows.append(row)
     return rows
+
+
+def validate_proposal_cases(path: Path, expected_ids: set[str] | None = None) -> None:
+    """Validate the same proposal bindings before either tier starts work."""
+    cases = proposal_test_design(path)
+    rows = markdown_table(markdown_prose(read_text(path)), "Proposal Items", path)
+    changes = {row.get("change_id", "") for row in rows}
+    if "" in changes or (expected_ids is not None and changes != expected_ids):
+        raise TaskManifestError(f"{path} Proposal Items change_id coverage must exactly match task.yaml")
+    covered = set()
+    for case in cases:
+        unknown = set(case["change_ids"]) - changes
+        if unknown:
+            raise TaskManifestError(f"{path} test design {case['id']} binds unknown change_ids: {sorted(unknown)}")
+        if case["status"] != "not-applicable":
+            covered.update(case["change_ids"])
+    if cases and changes - covered:
+        raise TaskManifestError(f"{path} test design needs direct cases or explicit gaps for {sorted(changes - covered)}")
 
 
 class ValidationContent:
@@ -224,6 +254,45 @@ def markdown_table(text: str, heading: str, path: Path) -> list[dict[str, str]]:
     if not rows:
         raise TaskManifestError(f"{path} ## {heading} has no data rows")
     return rows
+
+
+GENERIC_EVIDENCE = {
+    "reviewed code",
+    "reviewed implementation",
+    "see source code",
+    "not-applicable",
+    "not applicable",
+    "all tests passed",
+    "looks correct",
+    "tests pass",
+    "test passed",
+    "no issue",
+    "no issues",
+    "no defect",
+    "no defects",
+}
+
+
+def concrete_review_evidence(value: str) -> str:
+    """Return comparable evidence text, or an empty string for boilerplate."""
+    normalized = " ".join(value.casefold().split()).strip("` .")
+    if len(normalized) < 12 or normalized in GENERIC_EVIDENCE or re.search(r"<[^>]+>", normalized):
+        return ""
+    return normalized
+
+
+def validate_change_review(rows: list[dict[str, str]], path: Path) -> None:
+    """Check the recorded evidence. Only a reviewer can judge the reasoning."""
+    for row in rows:
+        seen = set()
+        for field in ("counterexample", "removal_check"):
+            value = concrete_review_evidence(row.get(field, ""))
+            if not value or value in seen:
+                raise TaskManifestError(
+                    f"{path} accepted change {row['change_id']} needs distinct concrete "
+                    f"{field.replace('_', ' ')} evidence"
+                )
+            seen.add(value)
 
 
 def read_bytes(path: Path) -> bytes:
@@ -539,6 +608,11 @@ def parse_task_manifest(path: Path) -> dict[str, object]:
             key, value = match.groups()
             if key in task:
                 raise TaskManifestError(f"{path}:{line_number}: duplicate field {key}")
+            if key == "test_only":
+                if value not in {"true", "false"}:
+                    raise TaskManifestError(f"{path}:{line_number}: test_only must be true or false")
+                task[key] = value == "true"
+                continue
             task[key] = (inline_list(value, path, line_number) if key == "delivery_dependencies"
                          else 1 if key == "schema_version" and value == "1" else scalar(value))
             continue

@@ -7,7 +7,7 @@ status: draft
 
 Risk profile: ./risk-profile.yaml
 
-<!-- Follow testing-doc-rules.md#generation-execution-and-repair: generate and register all confirmed proposal tests before unified execution; run only those cases. Repair test defects in testing or production defects through implementation, then rerun the complete task selection. Do not add scenarios or alter confirmed expectations. -->
+<!-- Follow testing-doc-rules.md#generation-execution-and-repair: for test_only: true run the tests already delivered in implementation and return test code defects there. Otherwise generate and register confirmed cases before execution. Rerun the complete selection after repairs. Do not add scenarios or alter confirmed expectations. -->
 
 <!-- Optional analysis only. proposal.md Test Design owns confirmed cases/assertions; testplan.yaml coverage owns their execution bindings/gaps; levels owns commands and manual/disabled reasons; machine-written run artifacts own execution results. Do not repeat them here. Record only rationale, implementation of confirmed proposal tests, environment limits, or investigation needed for validation/acceptance. No required headings, indexes, checklists, or line limit. -->
 
