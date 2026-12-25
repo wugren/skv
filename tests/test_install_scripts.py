@@ -13,8 +13,8 @@ INSTALL_SH = ROOT / "packaging/install.sh"
 INSTALL_PS1 = ROOT / "packaging/windows/install.ps1"
 DOCS = ROOT / "docs/modules/ssh-agent.md"
 README = ROOT / "README.md"
-RELEASES = "https://github.com/wugren/skv-agent/releases"
-SOURCE = "https://raw.githubusercontent.com/wugren/skv-agent/main/packaging"
+RELEASES = "https://github.com/wugren/skv/releases"
+SOURCE = "https://raw.githubusercontent.com/wugren/skv/main/packaging"
 INSTALL_SH_URL = f"{SOURCE}/install.sh"
 INSTALL_PS1_URL = f"{SOURCE}/windows/install.ps1"
 SH = shutil.which("sh")
@@ -115,7 +115,7 @@ exit 0
                 self.assertEqual(result.returncode, 0, result.stderr)
                 log = self.calls(bin_dir)
                 latest = next(line for line in log
-                              if "https://github.com/wugren/skv-agent/releases/latest" in line
+                              if "https://github.com/wugren/skv/releases/latest" in line
                               and line.startswith("curl "))
                 self.assertIn("--proto =https", latest)
                 self.assertIn("--proto-redir =https", latest)
@@ -298,7 +298,7 @@ function Invoke-WebRequest {
     if ($env:STUB_WEB_FAIL -eq 'download' -and $Uri -notlike '*/releases/latest') { throw 'simulated download failure' }
     if ($Uri -like '*/releases/latest') {
         $location = $env:STUB_LATEST_LOCATION
-        if (-not $location) { $location = "https://github.com/wugren/skv-agent/releases/tag/" + $env:STUB_LATEST_TAG }
+        if (-not $location) { $location = "https://github.com/wugren/skv/releases/tag/" + $env:STUB_LATEST_TAG }
         $uriObj = New-Object System.Uri $location
         $base = New-Object psobject -Property @{ ResponseUri = $uriObj }
         return New-Object psobject -Property @{ BaseResponse = $base }
@@ -518,7 +518,7 @@ class DocumentationTests(unittest.TestCase):
             "src/skv-server/config.example.yaml",
             "src/skv-shim/config.example.yaml",
             "docs/modules/ssh-agent.md",
-            "https://github.com/wugren/skv-agent/releases",
+            "https://github.com/wugren/skv/releases",
         ]:
             with self.subTest(required=required):
                 self.assertIn(required, readme)

@@ -312,7 +312,7 @@ fi
         self.stub("gh", r"""
 echo "$*" >> "$LOG"
 [[ ${GH_TOKEN:-} == fixture-token ]] || exit 1
-[[ ${GH_REPO:-} == wugren/skv-agent ]] || exit 1
+[[ ${GH_REPO:-} == wugren/skv ]] || exit 1
 if [[ $1 == release && $2 == view ]]; then
     if [[ ${RELEASE_EXISTS:-0} == 1 ]]; then echo release; exit 0; fi
     exit 1
@@ -342,8 +342,9 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
     def push(self, version, fail=""):
         _, tag, push = self.publish["steps"]
         image = self.publish["env"]["IMAGE"].replace("${{ needs.server.outputs.version }}", version)
-        self.shell(tag, IMAGE=image)
-        self.shell(push, IMAGE=image, GHCR_TOKEN="fixture-token", FAIL=fail)
+        latest = self.publish["env"]["LATEST"]
+        self.shell(tag, IMAGE=image, LATEST=latest)
+        self.shell(push, IMAGE=image, LATEST=latest, GHCR_TOKEN="fixture-token", FAIL=fail)
 
     def test_version_image(self):
         self.assertEqual(self.server["outputs"], {
@@ -369,7 +370,9 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
                     f"build --platform linux/amd64 --tag {source} .", f"save {source}",
                     f"load --input {self.archive}", f"run --rm {source} --version",
                     f"load --input {self.archive}", f"tag {source} {target}",
+                    f"tag {source} {self.registry}:latest",
                     "login ghcr.io --username fixture --password-stdin", f"push {target}",
+                    f"push {self.registry}:latest",
                 ])
         app = json.loads((ROOT / "dapp_meta/app.json").read_text())
         meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
@@ -385,7 +388,7 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
                 self.assertEqual(self.select(tag), [])
         # Actions implicitly requires success() for this needs dependency.
         self.assertEqual(self.publish["needs"], "server")
-        self.assertEqual(self.publish["if"], "github.repository == 'wugren/skv-agent' && "
+        self.assertEqual(self.publish["if"], "github.repository == 'wugren/skv' && "
                          "needs.server.outputs.version != '' && needs.server.outputs.archive_id != ''")
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
         for name in ["server", "shim"]:
@@ -393,7 +396,7 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
         self.assertEqual(self.publish["permissions"], {"packages": "write"})
         self.assertEqual(self.release["permissions"], {"contents": "write"})
         self.assertEqual(self.release["needs"], ["server", "publish", "shim"])
-        self.assertEqual(self.release["if"], "github.repository == 'wugren/skv-agent' && "
+        self.assertEqual(self.release["if"], "github.repository == 'wugren/skv' && "
                          "needs.server.outputs.version != ''")
         self.assertNotIn("env", self.release)
         self.assertNotIn("continue-on-error", self.release)
@@ -500,7 +503,7 @@ esac
             (dist / name).touch()
         return [f"dist/{name}" for name in names]
 
-    def publish_release(self, version="0.1.0", *, exists=False, fail="", repo="wugren/skv-agent",
+    def publish_release(self, version="0.1.0", *, exists=False, fail="", repo="wugren/skv",
                         check=True):
         _, publish_step = self.release["steps"]
         self.assertEqual(publish_step["shell"], "bash")
@@ -587,7 +590,7 @@ esac
                     self.push("0.1.0", fail=failure)
                 self.assertEqual(error.exception.returncode, 23)
                 commands = [line.split()[0] for line in self.log.read_text().splitlines()]
-                self.assertEqual(commands, ["load", "tag", "login"] + (["push"] if failure == "push" else []))
+                self.assertEqual(commands, ["load", "tag", "tag", "login"] + (["push"] if failure == "push" else []))
         self.log.write_text("")
         self.pack(missing=True)
 

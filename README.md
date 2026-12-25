@@ -6,7 +6,7 @@
 
 ## 服务端安装
 
-服务端以 Docker 镜像发布，正式版本从 GHCR 拉取 `ghcr.io/wugren/skv-server:<version>`（以下以 `0.1.0` 为例）。私有包需先使用有读取权限的账号登录 `ghcr.io`。
+服务端以 Docker 镜像发布，正式版本从 GHCR 拉取 `ghcr.io/wugren/skv-server:<version>`（以下以 `0.1.0` 为例）；正式发布同时更新 `ghcr.io/wugren/skv-server:latest` 指向最近一次成功推送的正式版本镜像，生产部署建议固定 `<version>` 或 digest。私有包需先使用有读取权限的账号登录 `ghcr.io`。
 
 ```sh
 image=ghcr.io/wugren/skv-server:0.1.0
@@ -57,7 +57,7 @@ python scripts/publish_app.py --zone zone.example.com
 
 ## 客户端安装
 
-`skv-shim` 安装包发布在 [GitHub Releases](https://github.com/wugren/skv-agent/releases)，安装脚本位于仓库 `packaging/` 源码路径。正式版本提供 Windows x64、macOS（Intel/Apple Silicon）与 Ubuntu amd64 安装包。
+`skv-shim` 安装包发布在 [GitHub Releases](https://github.com/wugren/skv/releases)，安装脚本位于仓库 `packaging/` 源码路径。正式版本提供 Windows x64、macOS（Intel/Apple Silicon）与 Ubuntu amd64 安装包。
 
 安装脚本默认安装 GitHub 最新正式 Release 版本，也可用命令行参数指定版本（不读取环境变量）。脚本只负责安装，不配置服务器地址或授权 key；安装时需要管理员授权，安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
 
@@ -66,13 +66,13 @@ python scripts/publish_app.py --zone zone.example.com
 macOS 与 Ubuntu 共用 `install.sh`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.sh | sh
 ```
 
 安装指定版本：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.sh | sh -s -- --version 0.1.0
 ```
 
 `install.sh` 在 macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并用 `sudo installer` 安装；在 Ubuntu/Linux（x86_64）下载 `skv-shim_VERSION_amd64.deb` 并用 `sudo apt-get install` 安装。
@@ -82,13 +82,13 @@ curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/ins
 在 PowerShell 中执行：
 
 ```powershell
-irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1 | iex
+irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1 | iex
 ```
 
 安装指定版本：
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1) } -Version 0.1.0"
+iex "& { $(irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1) } -Version 0.1.0"
 ```
 
 `install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后请求管理员权限静默安装。

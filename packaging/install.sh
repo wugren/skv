@@ -2,7 +2,7 @@
 # Command-line installer for skv-shim on macOS and Ubuntu/Linux.
 set -eu
 
-REPO="wugren/skv-agent"
+REPO="wugren/skv"
 RELEASES="https://github.com/$REPO/releases"
 VERSION_PATTERN='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
 
@@ -15,8 +15,8 @@ Ubuntu/Linux (x86_64). Without --version, the latest stable release is used.
 VERSION must use the major.minor.patch format, for example 0.1.0.
 
 Examples:
-  curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh
-  curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh -s -- --version 0.1.0
+  curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.sh | sh
+  curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.sh | sh -s -- --version 0.1.0
 EOF
 }
 

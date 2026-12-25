@@ -1,0 +1,178 @@
+"""Offline tests for pulling a missing Docker image while packaging the App."""
+
+from contextlib import redirect_stderr
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import package
+import pack_app
+
+
+PROJECT = json.loads((ROOT / "dapp_meta" / "pikg.json").read_text(encoding="utf-8"))
+APP = json.loads((ROOT / "dapp_meta" / "app.json").read_text(encoding="utf-8"))
+IMAGE = PROJECT["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
+OWNER = APP["owner"]
+AMD64 = {"Os": "linux", "Architecture": "amd64", "Id": "sha256:" + "1" * 64}
+ARM64 = {"Os": "linux", "Architecture": "arm64", "Id": "sha256:" + "2" * 64}
+DIGEST = "sha256:" + "a" * 64
+PAYLOAD = b"pikg-bytes"
+
+
+class FakeDocker:
+    def __init__(self, local=None, pull_returncode=0, after_pull=AMD64):
+        self.local = local
+        self.pull_returncode = pull_returncode
+        self.after_pull = after_pull
+        self.calls = []
+        self.pulls = 0
+
+    def inspect(self, command, **kwargs):
+        self.calls.append(list(command))
+        if command[:3] != ["docker", "image", "inspect"] or len(command) != 4:
+            raise AssertionError(f"unexpected check_output: {command}")
+        details = self.local if not self.pulls else self.after_pull
+        if details is None:
+            raise subprocess.CalledProcessError(
+                1, command, stderr="Error response from daemon: No such image")
+        return json.dumps([details]).encode()
+
+    def run(self, command, **kwargs):
+        self.calls.append(list(command))
+        if command[:2] == ["docker", "pull"]:
+            self.pulls += 1
+            return subprocess.CompletedProcess(command, self.pull_returncode, "", "")
+        if command[:4] == ["node", "node_modules/buckyos/cli/launcher.mjs", "--non-interactive", "pikg"]:
+            action = command[4]
+            if action == "build":
+                data = {"dist_dir": "dist"}
+            elif action == "pack":
+                packaged = Path(kwargs["cwd"]) / "dist" / PROJECT["pikg_file"]
+                packaged.parent.mkdir(parents=True, exist_ok=True)
+                packaged.write_bytes(PAYLOAD)
+                data = {
+                    "pikg_path": "dist/" + PROJECT["pikg_file"],
+                    "pikg_digest": DIGEST,
+                    "validation": "passed",
+                }
+            elif action == "info":
+                data = {"valid": True}
+            else:
+                raise AssertionError(f"unexpected pikg action: {action}")
+            return subprocess.CompletedProcess(
+                command, 0, json.dumps({"ok": True, "data": data}).encode(), b"")
+        raise AssertionError(f"unexpected run: {command}")
+
+
+class PullMissingImage(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.output = Path(temp.name) / PROJECT["pikg_file"]
+
+    def run_pack(self, docker):
+        with patch.object(package, "install_tools"), \
+             patch.object(package.subprocess, "check_output", side_effect=docker.inspect), \
+             patch.object(package.subprocess, "run", side_effect=docker.run):
+            return package.pack_image(OWNER, self.output, announce=False)
+
+    def test_missing_image_pulls_linux_amd64_once(self):
+        docker = FakeDocker(local=None, after_pull=AMD64)
+        result = self.run_pack(docker)
+        self.assertEqual(result, {"image_id": AMD64["Id"], "pikg_digest": DIGEST})
+        self.assertEqual(self.output.read_bytes(), PAYLOAD)
+        self.assertEqual(docker.calls[0], ["docker", "image", "inspect", IMAGE])
+        self.assertEqual(docker.calls[1], ["docker", "pull", "--platform", "linux/amd64", IMAGE])
+        self.assertEqual(docker.calls[2], ["docker", "image", "inspect", IMAGE])
+        self.assertEqual(docker.pulls, 1)
+
+    def test_pull_still_enforces_linux_amd64(self):
+        docker = FakeDocker(local=None, after_pull=ARM64)
+        with self.assertRaisesRegex(ValueError, "expected the existing linux/amd64 image"):
+            self.run_pack(docker)
+        self.assertEqual(docker.pulls, 1)
+        self.assertFalse(self.output.exists())
+
+    def test_existing_image_is_not_pulled(self):
+        docker = FakeDocker(local=AMD64)
+        result = self.run_pack(docker)
+        self.assertEqual(result["image_id"], AMD64["Id"])
+        self.assertEqual(docker.pulls, 0)
+        self.assertFalse(any(call[:2] == ["docker", "pull"] for call in docker.calls))
+        self.assertEqual(self.output.read_bytes(), PAYLOAD)
+
+    def test_wrong_platform_local_image_is_not_pulled(self):
+        docker = FakeDocker(local=ARM64)
+        with self.assertRaisesRegex(ValueError, "expected the existing linux/amd64 image"):
+            self.run_pack(docker)
+        self.assertEqual(docker.pulls, 0)
+        self.assertEqual(docker.calls, [["docker", "image", "inspect", IMAGE]])
+        self.assertFalse(self.output.exists())
+
+
+class PullFailureEntry(unittest.TestCase):
+    def test_pack_app_stops_after_single_failed_pull(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        meta = root / "dapp_meta"
+        meta.mkdir()
+        for name in ("app.json", "pikg.json"):
+            (meta / name).write_bytes((ROOT / "dapp_meta" / name).read_bytes())
+        dist = root / "dist"
+        dist.mkdir()
+        target = dist / PROJECT["pikg_file"]
+        target.write_bytes(b"previous-package")
+        original_load = pack_app.load_metadata
+        calls = []
+        pull_command = ["docker", "pull", "--platform", "linux/amd64", IMAGE]
+
+        def inspect_or_pull(command, **kwargs):
+            calls.append(list(command))
+            if command[:3] == ["docker", "image", "inspect"]:
+                raise subprocess.CalledProcessError(1, command, stderr="No such image")
+            raise AssertionError(f"unexpected command: {command}")
+
+        def run(command, **kwargs):
+            calls.append(list(command))
+            if command == pull_command:
+                return subprocess.CompletedProcess(command, 1, "", "denied")
+            raise AssertionError(f"unexpected command: {command}")
+
+        stderr = io.StringIO()
+        with patch.object(pack_app, "ROOT", root), \
+             patch.object(pack_app, "DIST", dist), \
+             patch.object(pack_app, "load_metadata", lambda: original_load(root)), \
+             patch.object(package.subprocess, "check_output", side_effect=inspect_or_pull), \
+             patch.object(package.subprocess, "run", side_effect=run), \
+             redirect_stderr(stderr):
+            code = pack_app.main([])
+        self.assertNotEqual(code, 0)
+        self.assertIn("cannot pull Docker image " + IMAGE, stderr.getvalue())
+        self.assertEqual(calls[0], ["docker", "image", "inspect", IMAGE])
+        self.assertEqual([call for call in calls if call[:2] == ["docker", "pull"]], [pull_command])
+        self.assertEqual(target.read_bytes(), b"previous-package")
+        self.assertEqual(list(dist.glob(".pack-*")), [])
+
+
+class Documentation(unittest.TestCase):
+    def test_documents_image_pull_prerequisite(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        docs = (ROOT / "docs/modules/ssh-agent.md").read_text(encoding="utf-8")
+        for text in (readme, docs):
+            self.assertIn("自动拉取", text)
+            self.assertIn("linux/amd64", text)
+            self.assertIn("docker login ghcr.io", text)
+            self.assertIn("拉取失败", text)
+
+
+if __name__ == "__main__":
+    unittest.main()

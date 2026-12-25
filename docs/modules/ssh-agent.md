@@ -288,7 +288,7 @@ Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置
 
 推送任意名称的 Git 标签（包括含 `/` 的名称）会触发 [Build tag artifacts](../../.github/workflows/build.yml)。工作流检出事件提交，分支推送、PR 和删除标签不构建。[GitHub 对 push 事件的限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)包括一次推送超过三个标签时不生成标签事件。建议一次推送一个标签。
 
-在 `wugren/skv-agent` 推送 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，服务端校验和归档成功后，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-server:0.1.0`。三平台客户端安装包构建完成后，`release` 任务下载同一次运行的三个 `skv-shim-*` Artifacts，为该标签创建 GitHub Release 并上传 Windows、macOS、Ubuntu 三个安装包附件；只有该任务获得 `contents: write`，服务端发布或任一平台构建失败时不创建 Release。其他标签只生成归档与 Actions Artifacts，不创建 GitHub Release。工作流不推送 `latest`。
+在 `wugren/skv` 推送 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，服务端校验和归档成功后，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-server:0.1.0`，同时推送 `ghcr.io/wugren/skv-server:latest` 指向最近一次成功推送的正式版本镜像。三平台客户端安装包构建完成后，`release` 任务下载同一次运行的三个 `skv-shim-*` Artifacts，为该标签创建 GitHub Release 并上传 Windows、macOS、Ubuntu 三个安装包附件；只有该任务获得 `contents: write`，服务端发布或任一平台构建失败时不创建 Release。其他标签只生成归档与 Actions Artifacts，不创建 GitHub Release。`latest` 为可变标签，重跑或补发旧版本标签会覆盖它，生产部署建议固定 `<version>` 或 digest。
 
 发版前同步更新 `dapp_meta/app.json` 的版本和 `dapp_meta/pikg.json` 的镜像标签、包文件名。重跑同一版本可能覆盖镜像标签和 Release 附件，请为新版本使用新标签。需要回退时使用保留的旧版本镜像或 SHA 归档和匹配的配置及数据备份。
 
@@ -306,21 +306,21 @@ Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置
 `install.sh`（macOS 与 Ubuntu 共用）与 `install.ps1`（Windows）保存在仓库源码路径，直接从源码路径获取并执行。用最新正式版本的一行命令安装对应平台的 `skv-shim`：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.sh | sh
 ```
 
 ```powershell
-irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1 | iex
+irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1 | iex
 ```
 
 默认解析 GitHub 最新正式 Release 版本。需要安装指定版本时使用命令行参数，不读取环境变量：
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/install.sh | sh -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.sh | sh -s -- --version 0.1.0
 ```
 
 ```powershell
-iex "& { $(irm https://raw.githubusercontent.com/wugren/skv-agent/main/packaging/windows/install.ps1) } -Version 0.1.0"
+iex "& { $(irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1) } -Version 0.1.0"
 ```
 
 `install.sh` 按 `uname` 选择安装方式：macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并以 `sudo installer -pkg <file> -target /` 安装；Linux（x86_64，带 `apt-get`）下载 `skv-shim_VERSION_amd64.deb` 并以 `sudo apt-get install -y <file>` 安装。`install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后以管理员权限静默安装。版本参数必须符合 `主.次.补丁`（各段无多余前导零）；非法参数、平台或架构不支持、缺少必要系统工具、下载失败或安装失败时脚本非零退出并清理临时文件。
