@@ -11,7 +11,25 @@ env:
   RUSTUP_TOOLCHAIN: '1.96.0'
 
 jobs:
+  validate:
+    if: github.event.deleted == false
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check tag is the workspace version
+        shell: bash
+        run: |
+          version=$(python3 -c 'import pathlib, tomllib; print(tomllib.loads(pathlib.Path("src/Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"])')
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match workspace version v$version" >&2
+            false
+          fi
+
   server:
+    needs: validate
     if: github.event.deleted == false
     runs-on: ubuntu-24.04
     outputs:
@@ -99,6 +117,7 @@ jobs:
           docker push "$LATEST"
 
   shim:
+    needs: validate
     if: github.event.deleted == false
     strategy:
       fail-fast: false

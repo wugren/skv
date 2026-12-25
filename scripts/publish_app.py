@@ -1,4 +1,4 @@
-"""Package and publish the skv-agent BuckyOS App through the installed CLI."""
+"""Package and publish the SKV BuckyOS App through the installed CLI."""
 
 import argparse
 import json

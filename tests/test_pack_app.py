@@ -1,4 +1,4 @@
-"""Offline tests for the skv-agent App packaging script."""
+"""Offline tests for the SKV App packaging script."""
 
 from contextlib import redirect_stdout
 import io

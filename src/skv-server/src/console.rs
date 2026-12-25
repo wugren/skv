@@ -45,6 +45,7 @@ pub(crate) fn register(
         ("/console/wasm/tls.js", JS, include_bytes!("../console/wasm/tls.js").as_slice()),
         ("/console/wasm/tls_bg.wasm", "application/wasm", include_bytes!("../console/wasm/tls_bg.wasm").as_slice()),
         ("/", "text/html; charset=utf-8", include_bytes!("../console/index.html").as_slice()),
+        ("/icon.svg", "image/svg+xml", include_bytes!("../console/icon.svg").as_slice()),
         ("/console/console.css", "text/css; charset=utf-8", include_bytes!("../console/console.css").as_slice()),
         ("/console/app.js", JS, include_bytes!("../console/app.js").as_slice()),
         ("/console/i18n.js", JS, include_bytes!("../console/i18n.js").as_slice()),

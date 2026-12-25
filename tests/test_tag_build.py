@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import plistlib
 import re
+import shlex
 import shutil
 import signal
 import socket
@@ -19,6 +20,7 @@ import time
 import tomllib
 import unittest
 from unittest.mock import patch
+import zipfile
 
 import yaml
 
@@ -59,19 +61,23 @@ class Unit(unittest.TestCase):
         subprocess.run(["actionlint", WORKFLOW], check=True)
         # The recursive glob matches both v1 and releases/v1. Only push tags are selected.
         self.assertEqual(self.workflow["on"], {"push": {"tags": ["**"]}})
-        self.assertEqual(set(self.jobs), {"server", "shim", "publish", "release"})
-        for name in ["server", "shim"]:
+        self.assertEqual(set(self.jobs), {"validate", "server", "shim", "publish", "release"})
+        self.assertEqual(self.jobs["validate"]["steps"][1]["shell"], "bash")
+        self.assertNotIn("needs", self.jobs["validate"])
+        for name in ["validate", "server", "shim"]:
             job = self.jobs[name]
             self.assertEqual(job["if"], "github.event.deleted == false")
             checkout = job["steps"][0]
             self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
             self.assertEqual(checkout["with"]["ref"], "${{ github.sha }}")
+        for name in ["server", "shim"]:
+            self.assertEqual(self.jobs[name]["needs"], "validate")
 
     def test_upload_guard(self):
         for name, job in self.jobs.items():
             self.assertFalse(job.get("continue-on-error"))
             self.assertFalse(any(step.get("continue-on-error") for step in job["steps"]))
-            if name in {"publish", "release"}:
+            if name in {"validate", "publish", "release"}:
                 continue
             *build, upload = job["steps"]
             self.assertTrue(upload["uses"].startswith("actions/upload-artifact@"))
@@ -280,6 +286,56 @@ class Unit(unittest.TestCase):
             self.assertIn(step, docs)
 
 
+class TagVersionCheck(unittest.TestCase):
+    def setUp(self):
+        self.workflow = yaml.safe_load(WORKFLOW.read_text())
+        self.validate = self.workflow["jobs"]["validate"]
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.stage = Path(temp.name)
+
+    def check(self, tag, version=None):
+        cargo = self.stage / "src/Cargo.toml"
+        cargo.parent.mkdir(exist_ok=True)
+        manifest = (ROOT / "src/Cargo.toml").read_text(encoding="utf-8")
+        if version is not None:
+            manifest, count = re.subn(r'(?m)^(version = ")[^"]+(")',
+                                      rf"\g<1>{version}\g<2>", manifest, count=1)
+            self.assertEqual(count, 1)
+        cargo.write_text(manifest, encoding="utf-8")
+        step = self.validate["steps"][1]
+        self.assertEqual(step["shell"], "bash")
+        return subprocess.run([shutil.which("bash") or "/bin/bash", "-eo", "pipefail", "-c", step["run"]],
+                              cwd=self.stage, env={**os.environ, "GITHUB_REF_NAME": tag},
+                              text=True, capture_output=True)
+
+    def test_matching_tag_passes(self):
+        result = self.check(f"v{VERSION}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_mismatched_and_non_version_tags_fail(self):
+        expected = f"v{VERSION}"
+        tags = [f"v{VERSION}-rc1", f"releases/{expected}", f"V{VERSION}", VERSION,
+                f"{expected} ", "daily", "v01.0.0"]
+        if VERSION != "9.9.9":
+            tags.append("v9.9.9")
+        for tag in tags:
+            with self.subTest(tag=tag):
+                result = self.check(tag)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(tag, result.stderr)
+                self.assertIn(expected, result.stderr)
+
+    def test_workspace_version_comes_from_cargo_manifest(self):
+        other = "0.9.9" if VERSION != "0.9.9" else "0.8.8"
+        result = self.check(f"v{other}", version=other)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.check(f"v{VERSION}", version=other)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"v{VERSION}", result.stderr)
+        self.assertIn(f"v{other}", result.stderr)
+
+
 class Release(unittest.TestCase):
     registry = "ghcr.io/wugren/skv-server"
     sha = "ab" * 20
@@ -376,22 +432,25 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
                 ])
         app = json.loads((ROOT / "dapp_meta/app.json").read_text())
         meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
-        self.assertEqual(app["version"], "0.1.0")
+        self.assertEqual(app["version"], "1.0.1")
         self.assertEqual(meta["sub_pkgs"]["amd64_docker_image"]["source"],
-                         {"type": "docker-image", "image": f"{self.registry}:{app['version']}"})
+                         {"type": "docker-image", "image": f"{self.registry}:latest"})
 
     def test_release_boundary(self):
-        self.assertEqual(set(self.workflow["jobs"]), {"server", "publish", "shim", "release"})
+        self.assertEqual(set(self.workflow["jobs"]),
+                         {"validate", "server", "publish", "shim", "release"})
         for tag in ["daily", "releases/v1.2.3", "1.2.3", "v1.2", "v1.2.3-rc1",
                     "v01.2.3", "v1.02.3", "v1.2.03", "v1x2x3", "v1.2.3+build"]:
             with self.subTest(tag=tag):
                 self.assertEqual(self.select(tag), [])
         # Actions implicitly requires success() for this needs dependency.
+        self.assertEqual(self.workflow["jobs"]["server"]["needs"], "validate")
+        self.assertEqual(self.workflow["jobs"]["shim"]["needs"], "validate")
         self.assertEqual(self.publish["needs"], "server")
         self.assertEqual(self.publish["if"], "github.repository == 'wugren/skv' && "
                          "needs.server.outputs.version != '' && needs.server.outputs.archive_id != ''")
         self.assertEqual(self.workflow["permissions"], {"contents": "read"})
-        for name in ["server", "shim"]:
+        for name in ["validate", "server", "shim"]:
             self.assertNotIn("permissions", self.workflow["jobs"][name])
         self.assertEqual(self.publish["permissions"], {"packages": "write"})
         self.assertEqual(self.release["permissions"], {"contents": "write"})
@@ -419,73 +478,93 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
         self.assertNotIn("push ", self.log.read_text())
 
     def pack(self, *owner, missing=False):
-        # Exercise the CLI on a private copy. The fake packer returns the AppDoc
-        # passed to PIKG so the tests can inspect the effective publisher.
+        # Exercise the CLI on a private copy with a valid fixture PIKG so the
+        # normalized package can be read back and the effective publisher checked.
         shutil.copytree(ROOT / "dapp_meta", self.stage / "dapp_meta")
         scripts = self.stage / "scripts"
         scripts.mkdir()
-        for name in ["package.py", "package.json", "package-lock.json"]:
+        for name in ["package.py", "pikg_image.py", "package.json", "package-lock.json"]:
             shutil.copyfile(ROOT / "scripts" / name, scripts / name)
+        helper = self.stage / "make_fixture.py"
+        helper.write_text(
+            "import json, sys\n"
+            f"sys.path.insert(0, {str(ROOT / 'tests')!r})\n"
+            "import test_pikg_image as fx\n"
+            "app = json.loads(open(sys.argv[1], encoding='utf-8').read())\n"
+            "layout, info = fx.make_oci_files()\n"
+            "fx.write_pikg(sys.argv[2], fx.pack_tar_gz(layout), info['manifest_digest'], appdoc=app)\n",
+            encoding="utf-8",
+        )
         self.stub("npm", '[[ $1 == ci ]]\necho npm >> "$LOG"')
-        self.stub("node", r"""
-[[ $3 == pikg ]]
-echo "$3 $4" >> "$LOG"
-case "$4" in
-    build) /bin/cp "$5/app.json" app.pikg
-           echo '{"ok":true,"data":{"dist_dir":"dist"}}' ;;
-    pack) echo '{"ok":true,"data":{"validation":"passed","pikg_path":"app.pikg","pikg_digest":"fixture"}}' ;;
-    info) echo '{"ok":true,"data":{"valid":true}}' ;;
-    *) exit 1 ;;
-esac
-""")
+        node_script = (
+            "[[ $3 == pikg ]]\n"
+            "echo \"$3 $4\" >> \"$LOG\"\n"
+            "case \"$4\" in\n"
+            "    build) /bin/cp \"$5/app.json\" build-app.json\n"
+            "           echo '{\"ok\":true,\"data\":{\"dist_dir\":\"dist\"}}' ;;\n"
+            "    pack) " + shlex.quote(sys.executable) + " \"$PIKG_HELPER\" build-app.json app.pikg\n"
+            "          echo '{\"ok\":true,\"data\":{\"validation\":\"passed\",\"pikg_path\":\"app.pikg\",\"pikg_digest\":\"fixture\"}}' ;;\n"
+            "    info) echo '{\"ok\":true,\"data\":{\"valid\":true}}' ;;\n"
+            "    *) exit 1 ;;\n"
+            "esac\n"
+        )
+        self.stub("node", node_script)
         output = self.stage / "out.pikg"
         result = subprocess.run([sys.executable, scripts / "package.py", "--pikg", *owner,
                                  "--output", output], cwd=self.stage, capture_output=True, text=True,
-                                env={**self.env, "FAIL": "image" if missing else ""})
-        inspect = f"image inspect {self.registry}:0.1.0"
+                                env={**self.env, "PIKG_HELPER": str(helper),
+                                     "FAIL": "image" if missing else ""})
+        meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text(encoding="utf-8"))
+        image = meta["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
+        inspect = f"image inspect {image}"
         if missing:
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
             self.assertEqual(self.log.read_text().splitlines(), [
-                inspect, f"pull --platform linux/amd64 {self.registry}:0.1.0",
+                inspect, f"pull --platform linux/amd64 {image}",
             ])
             return
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(),
                          [inspect, "npm", "pikg build", "pikg pack", "pikg info", inspect])
-        return json.loads(output.read_text())
+        with zipfile.ZipFile(output) as archive:
+            return json.loads(archive.read("APPDOC.json"))
 
     def check_owner(self, app, user):
         self.assertEqual(app["owner"], f"did:bns:{user}")
         self.assertEqual(app["author"], f"did:bns:{user}")
-        self.assertEqual(app["name"], "skv-agent")
-        self.assertEqual(app["show_name"], "skv-agent")
-        self.assertEqual(app["did"], f"did:bns:skv-agent.{user}")
+        self.assertEqual(app["name"], "skv")
+        self.assertEqual(app["show_name"], "SSH Key Vault")
+        self.assertEqual(app["did"], f"did:bns:skv.{user}")
 
     def test_default_owner(self):
         self.check_owner(json.loads((ROOT / "dapp_meta/app.json").read_text()), "wugren")
         self.check_owner(self.pack(), "wugren")
         project = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
-        self.assertEqual(project["pikg_file"], "skv-agent-0.1.0.pikg")
+        self.assertEqual(project["pikg_file"], "skv-1.0.1.pikg")
         self.assertEqual(project["sub_pkgs"]["amd64_docker_image"]["source"]["image"],
-                         f"{self.registry}:0.1.0")
+                         f"{self.registry}:latest")
 
     def test_app_identity(self):
         shell = (ROOT / "src/skv-server/console/index.html").read_text()
-        self.assertIn("<title>skv-agent · ", shell)
-        self.assertEqual(shell.count("<b>skv-agent</b>"), 2)
+        self.assertIn("<title>SKV · ", shell)
+        self.assertEqual(shell.count("<b>SKV</b>"), 2)
         script = (ROOT / "src/skv-server/console/app.js").read_text()
-        self.assertIn(" · skv-agent", script)
+        self.assertIn(" · SKV", script)
+        self.assertIn("'skv.locale'", script)
         self.assertNotIn("ssh-agent", script + shell)
         docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
-        self.assertIn("did:bns:skv-agent.wugren", docs)
-        self.assertIn("--output skv-agent-0.1.0.pikg", docs)
+        self.assertIn("did:bns:skv.wugren", docs)
+        self.assertIn("--output skv-0.1.0.pikg", docs)
+        self.assertIn("SSH Key Vault", docs)
+        self.assertIn("skv.locale", docs)
         self.assertIn("独立部署按浏览器的语言偏好顺序匹配", docs)
         self.assertIn("BuckyOS 安装优先采用受信桌面提供的语言", docs)
         for fixture in ("buckyos_container.sh", "buckyos_service.mjs"):
             body = (ROOT / "tests" / fixture).read_text()
-            self.assertIn("did:bns:skv-agent.skvtest", body)
-            self.assertIn("skv-agent.skvtest.bns.did", body)
+            self.assertIn("did:bns:skv.skvtest", body)
+            self.assertIn("skv.skvtest.bns.did", body)
+            self.assertNotIn("skv-agent.skvtest", body)
             self.assertNotIn("ssh-agent.skvtest", body)
 
     def test_owner_override(self):
@@ -567,16 +646,17 @@ esac
                                  commands)
 
     def test_image_name_and_docs(self):
-        app = json.loads((ROOT / "dapp_meta/app.json").read_text())
         meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
-        image = f"{self.registry}:{app['version']}"
+        image = meta["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
+        self.assertEqual(image, f"{self.registry}:latest")
         self.assertEqual(meta["sub_pkgs"]["amd64_docker_image"]["source"],
                          {"type": "docker-image", "image": image})
         for relative in [".github/workflows/build.yml", "dapp_meta/pikg.json",
                          "docs/modules/ssh-agent.md", "tests/buckyos_container.sh"]:
             self.assertNotIn("ghcr.io/wugren/skv-agent", (ROOT / relative).read_text())
         docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
-        self.assertIn(f"image={image}", docs)
+        self.assertIn(f"image={self.registry}:0.1.0", docs)
+        self.assertIn("ghcr.io/wugren/skv-server:latest", docs)
         self.assertIn(f"image={image}", (ROOT / "tests/buckyos_container.sh").read_text())
         for text in ["GitHub Release", "`release` 任务", "contents: write",
                      "三个安装包附件", "不创建 GitHub Release"]:
@@ -611,10 +691,12 @@ class ImageContract(unittest.TestCase):
         docs = (ROOT / "docs/modules/ssh-agent.md").read_text()
         meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text())
         tag = meta["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
-        self.assertIn(f'image={tag}\ndocker pull "$image"', docs)
+        self.assertEqual(tag, "ghcr.io/wugren/skv-server:latest")
+        self.assertIn('image=ghcr.io/wugren/skv-server:0.1.0\ndocker pull "$image"', docs)
+        self.assertIn("ghcr.io/wugren/skv-server:latest", docs)
         self.assertNotIn("docker tag ", docs)
         self.assertIn(f'image={tag}\n', (ROOT / "tests/buckyos_container.sh").read_text())
-        self.assertIn(f'python scripts/package.py --pikg --output {meta["pikg_file"]}', docs)
+        self.assertIn("python scripts/package.py --pikg --output skv-0.1.0.pikg", docs)
         self.assertIn('--pikg "$PUBLISHER_DID"', docs)
         self.assertIn("--config /var/lib/skv-server/config.yaml", docs)
         self.assertIn("127.0.0.1:8080:8080", docs)

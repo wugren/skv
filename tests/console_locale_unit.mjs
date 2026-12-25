@@ -64,6 +64,6 @@ for (const tag of ['zh-CN', 'en', 'zh-TW', 'fr', 'de', 'es', 'ja', 'ko', 'ru', '
   assert.equal(ui.readLocalDateTime(form, 'from'), date.getTime());
   assert.equal(ui.localDateTime(date.getTime()), '2031-05-15 18:33:42');
   assert.ok(t("确认{0}「{1}」？", alias, 'item').includes(alias));
-  assert.ok(t("skv-agent · 服务端管理台").includes('skv-agent'));
+  assert.ok(t("SKV · 服务端管理台").includes('SKV'));
 }
 console.log('Locale matching, ' + messages.size + ' messages, dates and substitutions passed');

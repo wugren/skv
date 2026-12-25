@@ -15,10 +15,10 @@ server_url: 'https://skv.example.invalid'
 auth_key: "<服务端签发的客户端授权key>"
 
 # 可选。本地 Agent 端点，省略时使用平台默认值：
-#   Windows 默认命名管道 \\.\pipe\skv-agent-<用户SID>，显式值须位于 \\.\pipe\ 下；
+#   Windows 默认命名管道 \\.\pipe\skv-<用户SID>，显式值须位于 \\.\pipe\ 下；
 #   Linux/macOS 默认位于当前用户私有运行目录中的 agent.sock，显式值须为绝对路径，父目录须已存在、归当前用户所有且不可被其他用户写入。
 # Windows 示例：
-# socket_path: '\\.\pipe\skv-agent-example'
+# socket_path: '\\.\pipe\skv-example'
 # Linux/macOS 示例：
 # socket_path: '/run/user/1000/skv-shim/agent.sock'
 

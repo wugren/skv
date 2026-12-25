@@ -16,9 +16,9 @@ fn t005_help_and_version_descriptions() {
     assert!(help.stderr.is_empty());
     let out = String::from_utf8_lossy(&help.stdout);
     for needle in [
-        "Local signing service and management console for skv-agent",
+        "Local signing service and management console for SKV",
         "--config <yaml-or-json-file>",
-        "Path to the server YAML or JSON configuration file",
+        "Standalone YAML or JSON configuration. Omit only in a BuckyOS App instance",
         "--version",
     ] {
         assert!(out.contains(needle), "server help missing {needle}: {out}");
@@ -36,8 +36,14 @@ fn t005_help_and_version_descriptions() {
 
 #[test]
 fn t006_argument_errors_report_usage_and_config_errors_fail() {
+    let output = run(&[]);
+    assert!(!output.status.success());
+    let err = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        err.contains("standalone mode requires --config"),
+        "empty args stderr: {err}"
+    );
     for args in [
-        vec![],
         vec!["--bad"],
         vec!["extra"],
         vec!["--config"],
@@ -47,7 +53,9 @@ fn t006_argument_errors_report_usage_and_config_errors_fail() {
         let err = String::from_utf8_lossy(&output.stderr);
         assert!(err.contains("error:"), "args {args:?}: {err}");
         assert!(err.contains("Usage: skv-server"), "args {args:?}: {err}");
-        assert!(err.contains("--config"), "args {args:?}: {err}");
+        if args.as_slice() == ["--config"] {
+            assert!(err.contains("--config"), "args {args:?}: {err}");
+        }
     }
 
     let dir = tempfile::tempdir().unwrap();

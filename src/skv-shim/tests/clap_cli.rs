@@ -20,7 +20,7 @@ fn run_in(home: &Path, args: &[&str]) -> Output {
 fn write_valid_config(dir: &Path) -> PathBuf {
     let path = dir.join("config.yaml");
     let socket = if cfg!(windows) {
-        r"\\.\pipe\skv-agent-test-043".to_owned()
+        r"\\.\pipe\skv-test-043".to_owned()
     } else {
         dir.join("agent.sock").to_str().unwrap().to_owned()
     };

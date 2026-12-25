@@ -1,4 +1,4 @@
-"""Offline tests for the skv-agent App publish script and its contracts."""
+"""Offline tests for the SKV App publish script and its contracts."""
 
 from contextlib import ExitStack, redirect_stderr, redirect_stdout
 import hashlib
@@ -132,7 +132,7 @@ elif len(rest) >= 3 and rest[-3:-1] == ["app", "publish"]:
     did = {
         "published": case not in {"unsigned", "unknown-reason", "object-reason"},
         "reason": reason,
-        "app_did": "did:bns:skv-agent.other" if case == "wrong-did" else info["app"]["did"],
+        "app_did": "did:bns:skv.other" if case == "wrong-did" else info["app"]["did"],
     }
     if case == "no-entry":
         data = {"entry": None, "did": did}
@@ -329,14 +329,14 @@ class Validation(PublishFixture):
 
         write(base_app, base_project)
         expected, project = pack_app.load_metadata(root)
-        self.assertEqual(expected["did"], "did:bns:skv-agent.wugren")
-        self.assertEqual(project["pikg_file"], "skv-agent-0.1.0.pikg")
+        self.assertEqual(expected["did"], "did:bns:skv.wugren")
+        self.assertEqual(project["pikg_file"], "skv-1.0.1.pikg")
         invalid_meta = [
             (app_with(owner="did:bns:example"), base_project),
             (app_with(owner="did:bns:Bad"), base_project),
-            (app_with(did="did:bns:skv-agent.other"), base_project),
+            (app_with(did="did:bns:skv.other"), base_project),
             (app_with(name=""), base_project),
-            (base_app, project_with(pikg_file="skv-agent-0.1.1.pikg")),
+            (base_app, project_with(pikg_file="skv-1.0.2.pikg")),
             (base_app, project_with(sub_pkgs={})),
             (base_app, project_with(sub_pkgs=[])),
             (base_app, project_with(sub_pkgs={"amd64_docker_image": []})),
@@ -378,7 +378,7 @@ class Validation(PublishFixture):
         for field, value in [
             ("name", "other"),
             ("owner", "did:bns:other"),
-            ("did", "did:bns:skv-agent.other"),
+            ("did", "did:bns:skv.other"),
             ("version", "9.9.9"),
             ("app_doc_object_id", None),
         ]:
@@ -655,7 +655,7 @@ class Documentation(unittest.TestCase):
             self.assertIn("python scripts/pack_app.py", text)
             self.assertIn("python scripts/publish_app.py", text)
             self.assertIn("python scripts/publish_app.py --zone zone.example.com", text)
-            self.assertIn("dist/skv-agent-0.1.0.pikg", text)
+            self.assertIn("dist/skv-0.1.0.pikg", text)
             self.assertIn("BuckyOS CLI", text)
             self.assertIn("再次输入用户名和密码", text)
             self.assertIn("不自动重试", text)
@@ -664,7 +664,7 @@ class Documentation(unittest.TestCase):
             self.assertNotIn("production profile", text)
         self.assertIn("只有一套配置", docs)
         self.assertIn("不区分开发或正式渠道", readme)
-        self.assertIn("python scripts/package.py --pikg --output skv-agent-0.1.0.pikg", docs)
+        self.assertIn("python scripts/package.py --pikg --output skv-0.1.0.pikg", docs)
         self.assertIn('--pikg "$PUBLISHER_DID"', docs)
         self.assertIn("app publish <pikg>", docs)
         self.assertIn("BUCKYOS_ROOT", docs)
@@ -676,7 +676,7 @@ class Contract(unittest.TestCase):
         for name in ("package.py", "pack_app.py", "publish_app.py"):
             py_compile.compile(str(ROOT / "scripts" / name), doraise=True)
         app, project = pack_app.load_metadata()
-        self.assertEqual(app["did"], "did:bns:skv-agent.wugren")
+        self.assertEqual(app["did"], "did:bns:skv.wugren")
         self.assertEqual(project["pikg_file"], f"{app['name']}-{app['version']}.pikg")
         for script, flags in [("pack_app.py", []), ("publish_app.py", ["--zone"])]:
             result = subprocess.run(

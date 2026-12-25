@@ -209,6 +209,12 @@ button:disabled { cursor: not-allowed; opacity: .54; }
 .btn.danger { background: #ffefed; color: #b73126; }
 footer .btn.danger { background: #bf3d32; color: #fff; }
 .topbar .btn, td .btn { padding: 4px 9px; }
+.github-link svg { width: 16px; height: 16px; display: block; }
+.topbar .btn.github-link { padding: 5px 7px; }
+.auth-github {
+  position: absolute; top: 18px; inset-inline-end: 18px; z-index: 1;
+  padding: 9px; border-radius: 11px; background: var(--card); box-shadow: var(--sh);
+}
 .filters { align-items: end; gap: 12px; margin-bottom: 18px; }
 .filters .field { flex: 1 1 135px; max-width: 300px; }
 .log-range { flex: 1 1 100%; display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
@@ -395,9 +401,11 @@ td .actions .btn { white-space: nowrap; max-width: none; }
   .topbar { padding-block: 6px; }
   .topbar .btn { flex: none; }
   .topbar .btn { padding: 6px 8px; }
+  .topbar .btn.github-link { padding: 7px 8px; }
+  .auth-layer { padding-top: 68px; }
   select[data-language] { font-size: 14px; min-height: 36px; }
   .topbar:has([data-language]) {
-    display: grid; grid-template-columns: minmax(0,1fr) auto auto; row-gap: 4px;
+    display: grid; grid-template-columns: minmax(0,1fr) auto auto auto; row-gap: 4px;
   }
   .topbar:has([data-language]) .grow { display: none; }
   .topbar [data-language] { grid-column: 2 / -1; justify-self: end; max-width: 58vw; }

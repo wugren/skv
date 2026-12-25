@@ -1,6 +1,7 @@
 """Offline tests for pulling a missing Docker image while packaging the App."""
 
 from contextlib import redirect_stderr
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,8 +14,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests"))
 import package
 import pack_app
+import test_pikg_image as fixtures
 
 
 PROJECT = json.loads((ROOT / "dapp_meta" / "pikg.json").read_text(encoding="utf-8"))
@@ -23,17 +26,23 @@ IMAGE = PROJECT["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
 OWNER = APP["owner"]
 AMD64 = {"Os": "linux", "Architecture": "amd64", "Id": "sha256:" + "1" * 64}
 ARM64 = {"Os": "linux", "Architecture": "arm64", "Id": "sha256:" + "2" * 64}
-DIGEST = "sha256:" + "a" * 64
-PAYLOAD = b"pikg-bytes"
+OCI_FILES, OCI_INFO = fixtures.make_oci_files()
+FIXTURE_PAYLOAD = fixtures.pack_tar_gz(OCI_FILES)
 
 
 class FakeDocker:
-    def __init__(self, local=None, pull_returncode=0, after_pull=AMD64):
+    def __init__(self, local=None, pull_returncode=0, after_pull=AMD64, info_valid=True,
+                 change_after_pack=False, pack_content=None):
         self.local = local
         self.pull_returncode = pull_returncode
         self.after_pull = after_pull
+        self.info_valid = info_valid
+        self.change_after_pack = change_after_pack
+        self.pack_content = pack_content
         self.calls = []
         self.pulls = 0
+        self.packs = 0
+        self.info_config_digest = None
 
     def inspect(self, command, **kwargs):
         self.calls.append(list(command))
@@ -43,6 +52,8 @@ class FakeDocker:
         if details is None:
             raise subprocess.CalledProcessError(
                 1, command, stderr="Error response from daemon: No such image")
+        if self.change_after_pack and self.packs:
+            details = dict(details, Id="sha256:" + "f" * 64)
         return json.dumps([details]).encode()
 
     def run(self, command, **kwargs):
@@ -55,16 +66,27 @@ class FakeDocker:
             if action == "build":
                 data = {"dist_dir": "dist"}
             elif action == "pack":
+                self.packs += 1
                 packaged = Path(kwargs["cwd"]) / "dist" / PROJECT["pikg_file"]
                 packaged.parent.mkdir(parents=True, exist_ok=True)
-                packaged.write_bytes(PAYLOAD)
+                if self.pack_content is not None:
+                    packaged.write_bytes(self.pack_content)
+                else:
+                    fixtures.write_pikg(packaged, FIXTURE_PAYLOAD, OCI_INFO["manifest_digest"])
                 data = {
                     "pikg_path": "dist/" + PROJECT["pikg_file"],
-                    "pikg_digest": DIGEST,
+                    "pikg_digest": "stale-digest",
                     "validation": "passed",
                 }
             elif action == "info":
-                data = {"valid": True}
+                info_path = Path(kwargs["cwd"]) / command[5]
+                try:
+                    entries = fixtures.read_entries(info_path)
+                    appdoc = json.loads(entries["APPDOC.json"])
+                    self.info_config_digest = appdoc["pkg_list"]["amd64_docker_image"]["docker_image_digest"]
+                except (KeyError, OSError, ValueError):
+                    self.info_config_digest = None
+                data = {"valid": self.info_valid}
             else:
                 raise AssertionError(f"unexpected pikg action: {action}")
             return subprocess.CompletedProcess(
@@ -84,11 +106,25 @@ class PullMissingImage(unittest.TestCase):
              patch.object(package.subprocess, "run", side_effect=docker.run):
             return package.pack_image(OWNER, self.output, announce=False)
 
+    def assert_normalized_output(self, result, expected_image_id):
+        self.assertEqual(result["image_id"], expected_image_id)
+        self.assertTrue(self.output.is_file())
+        self.assertEqual(
+            result["pikg_digest"],
+            "sha256:" + hashlib.sha256(self.output.read_bytes()).hexdigest(),
+        )
+        entries = fixtures.read_entries(self.output)
+        appdoc = json.loads(entries["APPDOC.json"])
+        self.assertEqual(
+            appdoc["pkg_list"]["amd64_docker_image"]["docker_image_digest"],
+            OCI_INFO["config_digest"],
+        )
+
     def test_missing_image_pulls_linux_amd64_once(self):
         docker = FakeDocker(local=None, after_pull=AMD64)
         result = self.run_pack(docker)
-        self.assertEqual(result, {"image_id": AMD64["Id"], "pikg_digest": DIGEST})
-        self.assertEqual(self.output.read_bytes(), PAYLOAD)
+        self.assert_normalized_output(result, AMD64["Id"])
+        self.assertEqual(docker.info_config_digest, OCI_INFO["config_digest"])
         self.assertEqual(docker.calls[0], ["docker", "image", "inspect", IMAGE])
         self.assertEqual(docker.calls[1], ["docker", "pull", "--platform", "linux/amd64", IMAGE])
         self.assertEqual(docker.calls[2], ["docker", "image", "inspect", IMAGE])
@@ -104,10 +140,10 @@ class PullMissingImage(unittest.TestCase):
     def test_existing_image_is_not_pulled(self):
         docker = FakeDocker(local=AMD64)
         result = self.run_pack(docker)
-        self.assertEqual(result["image_id"], AMD64["Id"])
+        self.assert_normalized_output(result, AMD64["Id"])
+        self.assertEqual(docker.info_config_digest, OCI_INFO["config_digest"])
         self.assertEqual(docker.pulls, 0)
         self.assertFalse(any(call[:2] == ["docker", "pull"] for call in docker.calls))
-        self.assertEqual(self.output.read_bytes(), PAYLOAD)
 
     def test_wrong_platform_local_image_is_not_pulled(self):
         docker = FakeDocker(local=ARM64)
@@ -115,6 +151,26 @@ class PullMissingImage(unittest.TestCase):
             self.run_pack(docker)
         self.assertEqual(docker.pulls, 0)
         self.assertEqual(docker.calls, [["docker", "image", "inspect", IMAGE]])
+        self.assertFalse(self.output.exists())
+
+    def test_normalization_precedes_validation_and_failure_writes_no_output(self):
+        docker = FakeDocker(local=AMD64, info_valid=False)
+        with self.assertRaisesRegex(ValueError, "PIKG verification failed"):
+            self.run_pack(docker)
+        self.assertEqual(docker.info_config_digest, OCI_INFO["config_digest"])
+        self.assertFalse(self.output.exists())
+
+    def test_invalid_generated_pikg_writes_no_output(self):
+        docker = FakeDocker(local=AMD64, pack_content=b"not-a-pikg")
+        with self.assertRaisesRegex(ValueError, "cannot open PIKG archive"):
+            self.run_pack(docker)
+        self.assertFalse(self.output.exists())
+
+    def test_changed_docker_image_id_writes_no_output(self):
+        docker = FakeDocker(local=AMD64, change_after_pack=True)
+        with self.assertRaisesRegex(ValueError, "PIKG verification failed"):
+            self.run_pack(docker)
+        self.assertEqual(docker.info_config_digest, OCI_INFO["config_digest"])
         self.assertFalse(self.output.exists())
 
 

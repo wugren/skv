@@ -1,6 +1,7 @@
 """Build the browser package before compiling the server that embeds it."""
 
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,11 @@ import shutil
 import subprocess
 import sys
 import tempfile
+
+try:
+    from . import pikg_image
+except ImportError:
+    import pikg_image
 
 
 SCRIPTS = Path(__file__).resolve().parent
@@ -98,14 +104,19 @@ def pack_image(owner, output, *, announce=True):
         install_tools(directory)
         build = pikg("build", meta)
         pack = pikg("pack", build["dist_dir"])
-        info = pikg("info", pack["pikg_path"])
-        if pack["validation"] != "passed" or info["valid"] is not True or image_id() != digest:
+        if pack["validation"] != "passed":
             raise ValueError("PIKG verification failed or Docker tag changed while packaging")
-        with (directory / pack["pikg_path"]).open("rb") as source, output.open("xb") as target:
+        package = directory / pack["pikg_path"]
+        pikg_image.normalize_pikg(package)
+        info = pikg("info", pack["pikg_path"])
+        pikg_digest = "sha256:" + hashlib.sha256(package.read_bytes()).hexdigest()
+        if info["valid"] is not True or image_id() != digest:
+            raise ValueError("PIKG verification failed or Docker tag changed while packaging")
+        with package.open("rb") as source, output.open("xb") as target:
             shutil.copyfileobj(source, target)
         if announce:
-            print(app["did"], app["version"], digest, pack["pikg_digest"], output)
-        return {"image_id": digest, "pikg_digest": pack["pikg_digest"]}
+            print(app["did"], app["version"], digest, pikg_digest, output)
+        return {"image_id": digest, "pikg_digest": pikg_digest}
 
 
 def package():

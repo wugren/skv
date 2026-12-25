@@ -55,7 +55,7 @@ export async function testShim({ baseUrl, session, dir }) {
     scopes: ['sign', 'list_keys'], allowed_keys: [key.key_id],
   });
   assert.ok(issued.token && issued.ak_id);
-  const pipe = '\\\\.\\pipe\\skv-agent-' + id;
+  const pipe = '\\\\.\\pipe\\skv-' + id;
   const config = join(dir, 'shim-' + id + '.yaml');
   let child;
   writeFileSync(config, '', { flag: 'wx', mode: 0o600 });

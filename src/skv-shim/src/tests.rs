@@ -453,7 +453,7 @@ async fn dv_t002_endpoint_concurrency_conflicts_and_cleanup() {
     use tokio::net::windows::named_pipe::ClientOptions;
 
     let unique = format!(
-        r"\\.\pipe\skv-agent-test-{}-{}",
+        r"\\.\pipe\skv-test-{}-{}",
         std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

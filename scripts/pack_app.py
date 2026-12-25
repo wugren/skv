@@ -1,4 +1,4 @@
-"""Package the skv-agent PIKG from the single dapp_meta configuration."""
+"""Package the SKV PIKG from the single dapp_meta configuration."""
 
 import argparse
 import json

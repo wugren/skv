@@ -165,7 +165,7 @@ async function exercise(browser, lang, tag) {
     const user = page.getByLabel(t('管理员账号'), {exact: true});
     const password = page.getByLabel(t('密码'), {exact: true});
     await user.waitFor();
-    assert.equal(await page.title(), t('skv-agent · 服务端管理台'));
+    assert.equal(await page.title(), t('SKV · 服务端管理台'));
     assert.equal(await page.locator('html').getAttribute('dir'), rtl ? 'rtl' : 'ltr');
     assert.equal(await user.getAttribute('placeholder'), t('请输入账号'));
     await textIs(page.locator('h1'), t('登录管理台'));
@@ -200,7 +200,7 @@ async function exercise(browser, lang, tag) {
       if (hash !== 'overview') await link.click();
       await page.locator('nav [href="#' + hash + '"][aria-current=page]').waitFor();
       await textIs(page.locator('#title'), label);
-      assert.equal(await page.title(), label + ' · skv-agent');
+      assert.equal(await page.title(), label + ' · SKV');
     }
     await visit('概览', 'overview');
     await visit('托管密钥', 'keys');
@@ -294,7 +294,7 @@ async function exercise(browser, lang, tag) {
   }
 }
 
-const preference = 'skv-agent.locale';
+const preference = 'skv.locale';
 const picker = page => page.locator('select[data-language]');
 
 async function checkLanguage(page, lang, selection = lang) {
@@ -310,7 +310,7 @@ async function checkLanguage(page, lang, selection = lang) {
 async function checkLoginLanguage(page, lang, selection) {
   await page.locator('#login .abtn:enabled').waitFor();
   const t = await checkLanguage(page, lang, selection);
-  assert.equal(await page.title(), t('skv-agent · 服务端管理台'));
+  assert.equal(await page.title(), t('SKV · 服务端管理台'));
   await textIs(page.locator('h1'), t('登录管理台'));
   await textIs(page.locator('#auth-hint'), t('使用服务端配置的管理员账号登录。'));
   await textIs(page.locator('#login .abtn'), t('登录'));
@@ -370,7 +370,7 @@ async function manualSwitch(browser) {
       await control.press(key);
       const t = await checkLanguage(page, lang, key === 'Home' ? '' : lang);
       assert.equal(page.url(), url);
-      assert.equal(await page.title(), t('签名日志') + ' · skv-agent');
+      assert.equal(await page.title(), t('签名日志') + ' · SKV');
       await textIs(page.locator('#title'), t('签名日志'));
       await textIs(page.locator('nav [aria-current=page]'), t('签名日志'));
       await textIs(view.locator('.results p.empty'), t('没有符合条件的记录'));

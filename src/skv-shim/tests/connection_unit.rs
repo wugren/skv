@@ -26,7 +26,7 @@ fn unit_t001_connect_parameters() {
                 std::path::PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR").unwrap())
                     .join("skv-shim/agent.sock"));
             #[cfg(windows)]
-            assert!(default == format!(r"\\.\pipe\skv-agent-{}", win::current_user_sid().unwrap().text));
+            assert!(default == format!(r"\\.\pipe\skv-{}", win::current_user_sid().unwrap().text));
         }
         for url in ["http://127.0.0.1:8080", "http://localhost", "http://[::1]"] {
             assert!(parse(&["--server-url", url, "--auth-key", &key]).is_ok());

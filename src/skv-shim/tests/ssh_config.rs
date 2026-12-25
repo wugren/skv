@@ -88,7 +88,7 @@ fn initial_socket_path(root: &Path) -> String {
     #[cfg(windows)]
     {
         let _ = root;
-        r"\\.\pipe\skv-agent-test-042".to_owned()
+        r"\\.\pipe\skv-test-042".to_owned()
     }
     #[cfg(unix)]
     {
@@ -104,7 +104,7 @@ fn changed_socket_path(root: &Path) -> String {
     #[cfg(windows)]
     {
         let _ = root;
-        r"\\.\pipe\skv-agent-test-042-changed".to_owned()
+        r"\\.\pipe\skv-test-042-changed".to_owned()
     }
     #[cfg(unix)]
     {
@@ -205,7 +205,7 @@ fn t001_add_writes_and_appends_managed_blocks() {
         let output = default_endpoint_env.add("example.com");
         assert_ok(&output);
         let content = fs::read_to_string(default_endpoint_env.managed_path()).unwrap();
-        let expected = expected_ssh_value(r"\\.\pipe\skv-agent-");
+        let expected = expected_ssh_value(r"\\.\pipe\skv-");
         let line = content
             .lines()
             .find(|line| line.starts_with("  IdentityAgent "))

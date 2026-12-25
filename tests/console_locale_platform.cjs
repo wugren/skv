@@ -11,7 +11,7 @@ const root = path.join(__dirname, '../src/skv-server/console');
 const read = file => readFileSync(path.join(root, file), 'utf8');
 const app = 'https://ssh.lab.localhost';
 const shell = 'https://sys.lab.localhost';
-const appid = 'skv-agent.skvtest.bns.did';
+const appid = 'skv.skvtest.bns.did';
 const instance = appid + '@alice';
 const trust = {
   zone_host: 'lab.localhost',
@@ -24,7 +24,7 @@ const claims = {
   exp: Math.floor(Date.now() / 1000) + 3600,
 };
 const token = 'fixture.' + Buffer.from(JSON.stringify(claims)).toString('base64url') + '.fixture';
-const preference = 'skv-agent.locale';
+const preference = 'skv.locale';
 
 // Only the retry after the real SDK preference flow and a denied login uses
 // this in-memory session. The console still handles sign-in and routing.
@@ -45,7 +45,7 @@ function accountFixture(SDK, {account, anonymous}, token) {
     async initBuckyOS() {
       this.currentRuntime = {clearAuthState() {}};
     }
-    getAppId() { return 'skv-agent.skvtest.bns.did'; }
+    getAppId() { return 'skv.skvtest.bns.did'; }
     async getCurrentIdentity() {
       return anonymous ? {kind: 'anonymous'} :
         {kind: 'account', user_id: state.user, zone_host: 'lab.localhost', restricted: false};
@@ -183,7 +183,7 @@ async function scenario(browser, options) {
     };
     const checkLogin = async (language = expected) => {
       const catalog = await checkPlatform(language);
-      assert.equal(await client.title(), catalog['skv-agent · 服务端管理台']);
+      assert.equal(await client.title(), catalog['SKV · 服务端管理台']);
       assert.equal(await client.locator('#login .abtn').textContent(), catalog['使用当前 BuckyOS 账号登录']);
       assert.equal(await client.locator('#login-error').textContent(),
         catalog['当前账号无管理权限，请使用此应用的安装者账号登录。']);
@@ -217,7 +217,7 @@ async function scenario(browser, options) {
       await client.locator('#login .abtn').click();
       await client.locator('#view .stats').waitFor();
       const catalog = await checkPlatform(expected);
-      assert.equal(await client.title(), catalog['概览'] + ' · skv-agent');
+      assert.equal(await client.title(), catalog['概览'] + ' · SKV');
       assert.equal(await client.locator('#who').textContent(), 'alice');
       assert.equal(await client.locator('#exit').isVisible(), true);
       await client.locator('#view').getByText(catalog['可查询的项目中暂无待办'], {exact: true}).waitFor();

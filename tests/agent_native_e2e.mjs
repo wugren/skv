@@ -489,7 +489,7 @@ async function t015_native_openssh_login_and_ssh_add() {
       }),
       `issue credential ${short}`,
     );
-    const pipeName = `\\\\.\\pipe\\skv-agent-e2e-${short}-${process.pid}-${Date.now()}`;
+    const pipeName = `\\\\.\\pipe\\skv-e2e-${short}-${process.pid}-${Date.now()}`;
     const shimConfig = [
       `server_url: ${baseUrl}`,
       `auth_key: "${issued.token}"`,
@@ -531,7 +531,7 @@ async function t015_native_openssh_login_and_ssh_add() {
     }),
     'issue unbound credential',
   );
-  const unboundPipe = `\\\\.\\pipe\\skv-agent-e2e-unbound-${process.pid}-${Date.now()}`;
+  const unboundPipe = `\\\\.\\pipe\\skv-e2e-unbound-${process.pid}-${Date.now()}`;
   const unboundShimConfig = [
     `server_url: ${baseUrl}`,
     `auth_key: "${unboundIssued.token}"`,
@@ -679,7 +679,7 @@ async function t015_native_openssh_login_and_ssh_add() {
   await new Promise((resolvePromise) => mockAgent.listen(0, '127.0.0.1', resolvePromise));
   MOCKS.push(mockAgent);
   const mockPort = mockAgent.address().port;
-  const pipeBad = `\\\\.\\pipe\\skv-agent-e2e-bad-${process.pid}-${Date.now()}`;
+  const pipeBad = `\\\\.\\pipe\\skv-e2e-bad-${process.pid}-${Date.now()}`;
   const badShimConfig = [
     `server_url: http://127.0.0.1:${mockPort}`,
     `auth_key: "${shims.ed.token}"`,
@@ -804,7 +804,7 @@ async function managedRsaLogin() {
     label: 'mixed', environment: 'development', scopes: ['sign', 'list_keys'],
     allowed_keys: keys.map(key => key.key_id),
   });
-  const pipe = '\\\\.\\pipe\\skv-agent-e2e-mixed-' + process.pid + '-' + Date.now();
+  const pipe = '\\\\.\\pipe\\skv-e2e-mixed-' + process.pid + '-' + Date.now();
   const shimConfig = join(tempDir, 'mixed.yaml');
   writeFileSync(shimConfig, [
     'server_url: ' + fixture.baseUrl, 'auth_key: "' + credential.token + '"',

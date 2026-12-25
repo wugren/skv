@@ -94,6 +94,5 @@ try {
 }
 
 if ($errorMessage) {
-    [Console]::Error.WriteLine("skv-shim install: $errorMessage")
-    exit 1
+    throw "skv-shim install: $errorMessage"
 }

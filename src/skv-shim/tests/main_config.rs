@@ -31,7 +31,7 @@ fn initial_socket(root: &Path) -> String {
     #[cfg(windows)]
     {
         let _ = root;
-        r"\\.\pipe\skv-agent-test-044".to_owned()
+        r"\\.\pipe\skv-test-044".to_owned()
     }
     #[cfg(unix)]
     {
@@ -47,7 +47,7 @@ fn changed_socket(root: &Path) -> String {
     #[cfg(windows)]
     {
         let _ = root;
-        r"\\.\pipe\skv-agent-test-044-changed".to_owned()
+        r"\\.\pipe\skv-test-044-changed".to_owned()
     }
     #[cfg(unix)]
     {

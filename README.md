@@ -1,6 +1,6 @@
-# skv-agent
+# SKV
 
-远程签名 SSH Agent。`skv-server` 是服务端，提供管理台、密钥库与远程签名接口；`skv-shim` 是本地 OpenSSH Agent 客户端，把 SSH 登录签名请求转发到 `skv-server`。
+SSH Key Vault：远程签名 SSH Agent。`skv-server` 是服务端，提供管理台、密钥库与远程签名接口；`skv-shim` 是本地 OpenSSH Agent 客户端，把 SSH 登录签名请求转发到 `skv-server`。
 
 完整配置、安全边界、卸载与故障说明见 [模块文档](docs/modules/ssh-agent.md)。
 
@@ -35,10 +35,10 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 BuckyOS 部署使用同一镜像封装 PIKG，在仓库根目录执行（需 Python 3、Node.js 24 和 npm）。本地缺少 [PIKG 配置](dapp_meta/pikg.json) 指定的镜像时，打包流程会自动拉取该镜像的 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`；拉取失败时停止打包并保留已有离线包：
 
 ```sh
-python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
+python scripts/package.py --pikg --output skv-0.1.0.pikg
 ```
 
-也可以使用专用脚本（读取同一套 `dapp_meta` 配置，不区分开发或正式渠道）。离线打包会生成 `dist/skv-agent-0.1.0.pikg`：
+也可以使用专用脚本（读取同一套 `dapp_meta` 配置，不区分开发或正式渠道）。离线打包会生成 `dist/skv-0.1.0.pikg`；AppDoc 通过 `presentation` 提供 BuckyOS 10 种语言的显示名与描述“一个支持远程签名的SSH密钥库”，并通过 `presentation.links.app_icon_url` 指向服务端内嵌的 `icon.svg`（相对应用 web host，解析为 `/icon.svg`，蓝底白色钥匙应用图标）：
 
 ```sh
 python scripts/pack_app.py

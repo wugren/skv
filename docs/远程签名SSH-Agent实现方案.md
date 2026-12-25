@@ -2444,7 +2444,7 @@ O_APPEND | O_CLOEXEC | O_DSYNC，0600，按天轮转
 |---|---|---|
 | Linux | `AF_UNIX /run/skv/agent.sock` `0660 root:skv-clients` | `SO_PEERCRED` + 可选 `SO_PEERSEC` |
 | macOS | `AF_UNIX /var/run/skv/agent.sock` | `LOCAL_PEERPID` + 代码签名校验 |
-| Windows | 命名管道 `\\.\pipe\skv-agent` | `PIPE_REJECT_REMOTE_CLIENTS` + SID + `WinVerifyTrust` |
+| Windows | 命名管道 `\\.\pipe\skv-<用户SID>` | `PIPE_REJECT_REMOTE_CLIENTS` + SID + `WinVerifyTrust` |
 
 `SO_PEERCRED` 的 pid 存在 TOCTOU（进程可能已退出、pid 复用）。缓解：`SO_PEERPIDFD`（Linux 6.5+）拿 pidfd 再校验；或用 `SO_PEERSEC` 的 LSM 标签（不可伪造）。
 

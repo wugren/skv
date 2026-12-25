@@ -20,7 +20,7 @@ let language;
 let runtime;
 
 async function enableLocalLanguage() {
-  const key = 'skv-agent.locale';
+  const key = 'skv.locale';
   let saved;
   try { saved = localStorage.getItem(key); } catch { /* Storage may be blocked. */ }
   let choice = languages.has(saved) && await applyLocalLanguage(saved) ? saved : '';
@@ -79,7 +79,7 @@ for (const attr of ['title', 'aria-label', 'placeholder']) {
 }
 onLocale(() => {
   for (const [node, property, source] of shell) node[property] = t(source);
-  document.title = t("skv-agent · 服务端管理台");
+  document.title = t("SKV · 服务端管理台");
   if (mode === 'buckyos') {
     byId('auth-note').textContent = t("仅此应用的安装者可登录。退出管理台后，BuckyOS 账号仍保持登录。");
     byId('auth-hint').textContent = t("正在验证当前 BuckyOS 账号…");
@@ -97,7 +97,7 @@ onLocale(() => {
 
 function updateTitle(link) {
   byId('title').textContent = link.textContent;
-  document.title = link.textContent + ' · skv-agent';
+  document.title = link.textContent + ' · SKV';
 }
 
 function ready() {
@@ -124,7 +124,7 @@ function signOut(message = '') {
   byId('who').removeAttribute('title');
   byId('env').hidden = true;
   byId('version').textContent = t("服务端管理台");
-  document.title = t("skv-agent · 服务端管理台");
+  document.title = t("SKV · 服务端管理台");
   byId('auth').hidden = false;
   byId('login-error').textContent = message;
   language?.remove();

@@ -6,8 +6,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 if [[ -n ${SKV_DOCKER_ENV:-} ]]; then
     source "$SKV_DOCKER_ENV"
 fi
-image=ghcr.io/wugren/skv-server:1.0.0
-package=${SKV_PIKG:-.harness/artifacts/062/skv-agent-0.1.0-skvtest.pikg}
+image=ghcr.io/wugren/skv-server:latest
+package=${SKV_PIKG:-.harness/artifacts/062/skv-0.1.0-skvtest.pikg}
 test -s "$package"
 digest=$(docker image inspect --format '{{.Id}}' "$image")
 
@@ -21,7 +21,7 @@ def sha(data):
 
 with zipfile.ZipFile(path) as package:
     app = json.loads(package.read("APPDOC.json"))
-    assert app["did"] == "did:bns:skv-agent.skvtest"
+    assert app["did"] == "did:bns:skv.skvtest"
     ref = app["pkg_list"]["amd64_docker_image"]
     assert ref["docker_image_digest"] == digest and ref["docker_image_name"] == image
     endpoint = app["service_config_tips"]["service_endpoints"]["www"]
@@ -117,7 +117,7 @@ holder=$current
 nsenter -t "$pid" -n python3 -I - "$work/ready" <<'PY' &
 import base64, http.server, json, pathlib, sys, time
 
-app = "skv-agent.skvtest.bns.did"
+app = "skv.skvtest.bns.did"
 instance = app + "@alice"
 target = {"kind": "app", "app_instance_id": instance}
 claims = dict(iss="verify-hub", zone="did:web:zone.test", token_use="session", target_kind="app",
@@ -158,12 +158,12 @@ for attempt in {1..100}; do
 done
 test -f "$work/ready"
 start --network "container:$holder" -v "$work/app:/data" \
-    -e BUCKYOS_APP_DID=did:bns:skv-agent.skvtest -e BUCKYOS_APP_ID=skv-agent.skvtest.bns.did \
-    -e BUCKYOS_APP_INSTANCE_ID=skv-agent.skvtest.bns.did@alice -e BUCKYOS_OWNER_USER_ID=alice \
+    -e BUCKYOS_APP_DID=did:bns:skv.skvtest -e BUCKYOS_APP_ID=skv.skvtest.bns.did \
+    -e BUCKYOS_APP_INSTANCE_ID=skv.skvtest.bns.did@alice -e BUCKYOS_OWNER_USER_ID=alice \
     -e BUCKYOS_APP_TOKEN=fixture-only -e BUCKYOS_HOST_GATEWAY=127.0.0.1 -e BUCKYOS_DATA_DIR=/data \
     -e 'BUCKYOS_ZONE_CONFIG={"zone_document":"{\"id\":\"did:web:zone.test\",\"hostname\":\"zone.test\"}"}' \
     "$digest"
-check_mode '{"mode":"buckyos","app_id":"skv-agent.skvtest.bns.did"}'
+check_mode '{"mode":"buckyos","app_id":"skv.skvtest.bns.did"}'
 test -s "$work/app/config.yaml.sqlite3"
 test -s "$work/app/admin-signing.der"
 test ! -e "$work/app/vault/vault.skv"

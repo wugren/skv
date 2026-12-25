@@ -27,7 +27,7 @@ const now = () => Math.floor(Date.now()/1000);
 const b64 = data => Buffer.from(JSON.stringify(data)).toString('base64url');
 const nonce = () => randomBytes(32).toString('base64url');
 const sha = data => createHash('sha256').update(data).digest();
-const appid = 'skv-agent.skvtest.bns.did';
+const appid = 'skv.skvtest.bns.did';
 const instance = appid + '@alice';
 const claims = {iss:'verify-hub', sub:'alice', principal_kind:'user', token_use:'session',
   target_kind:'app', zone:'did:bns:alice', appid, app_owner_user_id:'alice',
@@ -74,7 +74,7 @@ const password = 'local-password-062';
 fs.writeFileSync(config,JSON.stringify({port:18081,account:{username:'alice',password},
   login_rate_limit:{window_seconds:60,max_attempts:80},vault:{path:path.join(root,'vault','vault.skv')}}));
 const dir = fs.mkdtempSync(path.join(root,'app-'));
-const vars = {BUCKYOS_APP_DID:'did:bns:skv-agent.skvtest',BUCKYOS_APP_ID:appid,
+const vars = {BUCKYOS_APP_DID:'did:bns:skv.skvtest',BUCKYOS_APP_ID:appid,
   BUCKYOS_APP_INSTANCE_ID:instance,BUCKYOS_OWNER_USER_ID:'alice',BUCKYOS_HOST_GATEWAY:'127.0.0.1',
   BUCKYOS_DATA_DIR:dir,BUCKYOS_APP_TOKEN:assertion,BUCKYOS_ZONE_CONFIG:JSON.stringify({
     zone_document:JSON.stringify({id:claims.zone,hostname:'lab.localhost'})})};

@@ -56,17 +56,17 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 已有部署须保持原配置文件名、挂载路径和工作目录。原先挂载到 `/data` 的实例继续用 `dst=/data`，在镜像名之前加 `--workdir /data`，之后传 `--config /data/config.yaml`，沿用原 `vault.path`（例如 `/data/vault/vault.skv`）。
 
-**管理台语言**。skv-agent 支持简体中文、繁体中文、英语、日语、韩语、法语、德语、西班牙语、俄语和阿拉伯语。账号、密钥名称和原始日志保留原文。
+**管理台语言**。SKV（显示名 SSH Key Vault）支持简体中文、繁体中文、英语、日语、韩语、法语、德语、西班牙语、俄语和阿拉伯语。账号、密钥名称和原始日志保留原文。浏览器语言偏好保存在 `skv.locale`；从旧版本升级后原 `skv-agent.locale` 偏好不再读取，需要重新选择语言。
 
 - **独立部署**。首次访问时，独立部署按浏览器的语言偏好顺序匹配。可在登录页或登录后的管理台切换语言，无需重新登录。当前浏览器会为该站点记住选择，选回“跟随浏览器”即可清除偏好。浏览器禁用本地存储时，切换只在当前页面生效。
 - **BuckyOS**。BuckyOS 安装优先采用受信桌面提供的语言，其次采用可读取的当前账号语言。无论从桌面打开还是直接访问应用，管理台都不提供语言选择器，也不读取独立部署的语言偏好。平台语言不可用时按浏览器偏好匹配。
 
-两种部署都在没有匹配语言时使用英语。应用从旧名称 ssh-agent 更名后使用新的应用 DID，旧实例及其数据保留原状，不会自动迁移。
+两种部署都在没有匹配语言时使用英语。应用在 `dapp_meta/app.json` 的 `presentation` 中为 `title`、`summary` 与 `description` 提供 BuckyOS 支持的 10 种语言（`en`、`zh-CN`、`zh-TW`、`ja`、`ko`、`fr`、`de`、`es`、`ru`、`ar`）的显示名与描述，安装确认页和桌面按当前语言选择文案，缺失时回退基础语言、英语或首个非空值。BuckyOS 桌面通过 `presentation.links.app_icon_url` 读取应用图标；本应用将其设为相对应用 web host 的 `icon.svg`，由服务端内嵌的匿名静态资源 `/icon.svg` 提供，内容与管理台品牌标记相同的蓝底白色钥匙 SVG。`presentation.icons` 需要对象 ID 且当前不向浏览器提供，保持为空。修改管理台页面或该图标资源后，需重新构建服务端镜像并重新打包 PIKG 才会在运行应用中生效。应用先后从旧名称 ssh-agent、skv-agent 更名为 SKV（显示名 SSH Key Vault，应用 DID `did:bns:skv.wugren`）；旧实例及其数据保留原状，不会自动迁移。
 
-**安装到 BuckyOS**。在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的镜像；本地缺少该镜像时会自动拉取 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`，拉取失败则停止打包。脚本默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv-agent.wugren`。
+**安装到 BuckyOS**。在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的镜像；本地缺少该镜像时会自动拉取 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`，拉取失败则停止打包。脚本默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv.wugren`。
 
 ```sh
-python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
+python scripts/package.py --pikg --output skv-0.1.0.pikg
 ```
 
 其他发布者可用 `--pikg "$PUBLISHER_DID"` 指定自己的单标签 BNS DID。脚本仅在临时目录更新发布者、作者及对应的应用 DID，检查打包前后镜像 ID 一致并校验包。请使用新的输出文件名，核对并保留镜像 ID 和包摘要。通过目标 Zone 的应用安装器导入该包，由将要管理此实例的用户安装。发布者和安装者可为不同主体。
@@ -77,7 +77,9 @@ python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
 python scripts/pack_app.py
 ```
 
-脚本复用 `scripts/package.py` 的 PIKG 打包流程，生成按元数据命名的 `dist/skv-agent-0.1.0.pikg`，并输出应用 DID、版本、镜像 ID、包摘要和路径。成功时替换 `dist/` 中同版本已有离线包，失败时保留原包且不留下临时目录；脚本不登录镜像仓库或 Zone，也不发布。
+脚本复用 `scripts/package.py` 的 PIKG 打包流程，生成按元数据命名的 `dist/skv-0.1.0.pikg`，并输出应用 DID、版本、镜像 ID、包摘要和路径。成功时替换 `dist/` 中同版本已有离线包，失败时保留原包且不留下临时目录；脚本不登录镜像仓库或 Zone，也不发布。
+
+**镜像布局与摘要规范化**。`scripts/package.py` 在 `pikg pack` 后、`pikg info` 校验前检查 Docker 镜像子包：从镜像归档的 `manifest.json` 读取并校验配置内容，将 AppDoc 的 `docker_image_digest` 修正为镜像 config digest（而不是 containerd image store 下 `docker image inspect .Id` 返回的 manifest digest），并同步重算受影响的 PIKG 内容摘要、`PackageMeta`、`pkg_objid` 与 `app_doc_id`。子包统一为 OCI layout：保留兼容 Docker classic 加载的 `manifest.json`，并包含 `index.json`、`oci-layout` 与 `blobs/sha256` 下的 config、gzip layer 与 manifest；classic `docker save` 的 legacy 布局会在打包时转换为相同结构。这样无论打包机及目标节点使用 Docker classic 镜像存储还是 containerd image store，生成的包都满足 BuckyOS 节点的镜像摘要校验和加载要求。脚本输出与返回的包摘要为规范化后 PIKG 文件的实际 SHA-256；校验或转换失败会中止打包并保留已有输出。
 
 发布脚本使用同一套配置，默认读取已安装 BuckyOS CLI 当前生效配置中的 HTTPS Zone 与端点，也可显式指定远程 Zone 域名。CLI 默认位于 `BUCKYOS_ROOT` 下的 `bin/buckyos.cmd`（Windows，默认 `C:\buckyos`）或 `bin/buckyos`（其他平台，默认 `/opt/buckyos`），可用 `BUCKYOS_ROOT` 指定安装目录，且需支持 `app publish <pikg>`（例如 0.7.233）：
 
@@ -97,7 +99,7 @@ python scripts/publish_app.py --zone zone.example.com
 
 ### 管理台使用
 
-启动管理服务后访问 [本地管理台](http://127.0.0.1:8080/)，自定义端口时使用配置中的端口。固定的页面和 `/console/` 下的静态资源由 [console.rs](../../src/skv-server/src/console.rs) 编译时嵌入，更新页面后需重新构建服务。独立模式登录使用配置中的管理员账号。访问和刷新令牌仅保存在页面内存，刷新浏览器需重新登录。页面内的刷新按钮重新查询数据。退出清除当前页面会话，服务端没有注销接口。
+启动管理服务后访问 [本地管理台](http://127.0.0.1:8080/)，自定义端口时使用配置中的端口。固定的页面、`/icon.svg` 与 `/console/` 下的静态资源由 [console.rs](../../src/skv-server/src/console.rs) 编译时嵌入，更新页面后需重新构建服务。独立模式登录使用配置中的管理员账号。访问和刷新令牌仅保存在页面内存，刷新浏览器需重新登录。页面内的刷新按钮重新查询数据。退出清除当前页面会话，服务端没有注销接口。登录页和登录后的顶栏右上角均提供仅含图标的 GitHub 按钮（悬停提示与可访问名称随界面语言显示“GitHub 仓库”），点击在新标签页打开项目仓库 `https://github.com/wugren/skv`；窄屏下顶栏和登录卡片会为按钮留出空间。
 
 管理台提供概览、托管密钥与加密备份恢复、客户端授权、签名日志、告警通道、审计查询。不可用的服务会显示提示。签发或轮换客户端凭据后请立即保存，关闭弹窗后无法再次查看完整凭据。客户端授权列表操作列提供启用/停用、编辑（非已吊销）、详情与删除按钮；点击编辑或详情先加载最新详情，详情以居中模态框展示。编辑弹窗可修改名称、环境、有效期、权限、密钥白名单、来源白名单、设备 ID 与速率限制，保存后立即生效并使编辑前建立的会话绑定失效，凭据 token 保持不变；已吊销凭据不提供编辑。删除前弹出确认对话框，确认后永久移除该凭据记录并立即使对应客户端失效，取消不提交；删除成功后刷新列表。告警试发会实际发送通知。写入结果不确定时先刷新核对，若提示操作已生效但审计未确认，请勿重复提交。独立模式登录使用 WebCrypto 计算约定的双重摘要并验证服务端证明，缺少 `crypto.subtle` 时拒绝提交；刷新只使用登录时固定的公钥验签，失败即清空会话重新登录。托管密钥页或密钥详情、生成、删除、备份、恢复以及客户端授权“从托管密钥添加”遇到密钥库锁定或未初始化时，在页面或共享弹窗中提示输入解锁口令或设置并确认新口令，通过内层 TLS 安全通道提交，成功后重新加载当前页面数据，写操作不自动重放。口令只存在于当前表单和必要的加解密内存，关闭弹窗、切页、退出或会话失效即清空，不进入 URL、浏览器存储、日志或提示。
 
@@ -265,7 +267,7 @@ skv-shim connect --server-url https://skv.example.invalid --auth-key "<token>"
 
 `skv-shim --config <路径>` 只读取指定文件。配置为 YAML 映射，仅接受 `server_url`、`auth_key`、可选 `socket_path`、`connect_timeout_ms`（默认 5000）与 `request_timeout_ms`（默认 15000）。`auth_key` 直接填写管理台签发或轮换返回的完整 `token`（不包含 `Bearer `），格式非法、含空白换行、预加前缀或为空时校验失败；错误只输出字段名、固定原因与配置文件路径，不回显配置内容。`server_url` 必须使用 HTTPS；为便于本机联调仅对 `localhost`、`127.0.0.1`、`::1` 允许 HTTP。Unix 配置文件和目录必须归当前用户所有、权限为 0600 或 0400 且目录不被其他用户写入；Windows 配置文件必须归当前用户所有，不限制 DACL 主体，所在目录须为真实目录且非符号链接。
 
-启动后 shim 创建仅当前用户可访问的本地端点：Windows 默认 `\.\pipe\skv-agent-<用户SID>`，使用仅当前用户 ACL、首实例标志并拒绝远程客户端；Linux/macOS 默认位于当前用户 0700 私有运行目录中的 `agent.sock`（`XDG_RUNTIME_DIR/skv-shim/agent.sock` 或临时目录 `skv-shim-<uid>/agent.sock`），并校验目录、socket 权限和连接对端 UID。端点已存在或占用时启动失败，不覆盖其他 Agent 管道或已有 socket；正常退出只清理设备号与 inode 匹配的自有 socket。stderr 会打印实际端点及 `SSH_AUTH_SOCK` 或 `IdentityAgent` 设置提示。
+启动后 shim 创建仅当前用户可访问的本地端点：Windows 默认 `\\.\pipe\skv-<用户SID>`，使用仅当前用户 ACL、首实例标志并拒绝远程客户端；Linux/macOS 默认位于当前用户 0700 私有运行目录中的 `agent.sock`（`XDG_RUNTIME_DIR/skv-shim/agent.sock` 或临时目录 `skv-shim-<uid>/agent.sock`），并校验目录、socket 权限和连接对端 UID。端点已存在或占用时启动失败，不覆盖其他 Agent 管道或已有 socket；正常退出只清理设备号与 inode 匹配的自有 socket。stderr 会打印实际端点及 `SSH_AUTH_SOCK` 或 `IdentityAgent` 设置提示。Windows 默认管道前缀已由 `skv-agent-` 改为 `skv-`；已有托管 SSH 配置需执行 `skv-shim refresh` 或重新 `skv-shim add <host>` 更新 `IdentityAgent`，显式 `socket_path` 不受影响。
 
 Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置目录下的 `logs` 子目录（Windows `%APPDATA%\skv-shim\logs`、Linux `$XDG_CONFIG_HOME/skv-shim/logs` 或 `~/.config/skv-shim/logs`、macOS `~/Library/Application Support/skv-shim/logs`），不采用 `RUST_LOG` 覆盖，仅写文件，不改变现有 stdout/stderr 提示，也不新增配置字段。日志目录在 Unix 要求归当前用户所有且权限为 0700，在 Windows 要求归当前用户所有并位于用户配置目录下；当前文件为 `skv-shim_rCURRENT.log`，按 10 MiB 轮转为 `skv-shim_rNNNNN.log`，最多保留 10 个轮转文件。记录启动等待/监听端点、密钥列表、会话绑定以及签名结果：签名日志包含目标公钥的算法、`SHA256:` 指纹、已缓存时的转义截断 `key_id`/`comment`、flags、绑定或未绑定模式和失败原因（非法 flags、无有效绑定、绑定过期、服务端拒绝的 HTTP 状态码与错误码、传输/响应异常、返回签名校验失败等）。日志不记录 `auth_key`、被签名数据、签名结果、host key、会话 ID 或完整配置；日志目录不可用或初始化失败时仅禁用日志，运行中写入失败也不会阻止 Agent 监听和签名。
 
@@ -286,13 +288,13 @@ Agent 运行通过 `sfo-log` 将固定 INFO 级别日志写入平台默认配置
 
 ### 标签构建和下载
 
-推送任意名称的 Git 标签（包括含 `/` 的名称）会触发 [Build tag artifacts](../../.github/workflows/build.yml)。工作流检出事件提交，分支推送、PR 和删除标签不构建。[GitHub 对 push 事件的限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)包括一次推送超过三个标签时不生成标签事件。建议一次推送一个标签。
+推送 Git 标签（包括含 `/` 的名称）会触发 [Build tag artifacts](../../.github/workflows/build.yml)。工作流检出事件提交，先由 `validate` 任务校验标签严格等于 `v` 加 `src/Cargo.toml` 的 `[workspace.package]` 版本（例如 workspace 版本为 `0.1.0` 时只接受 `v0.1.0`）；不一致、缺少 `v` 前缀、含前导零或后缀，以及非版本标签（如 `daily`、`releases/v1.0.0`）都会使校验失败并输出实际 tag 与期望版本，后续 `server`、`shim`、`publish`、`release` 任务不运行。分支推送、PR 和删除标签不构建。[GitHub 对 push 事件的限制](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#push)包括一次推送超过三个标签时不生成标签事件。建议一次推送一个标签。
 
-在 `wugren/skv` 推送 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，服务端校验和归档成功后，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-server:0.1.0`，同时推送 `ghcr.io/wugren/skv-server:latest` 指向最近一次成功推送的正式版本镜像。三平台客户端安装包构建完成后，`release` 任务下载同一次运行的三个 `skv-shim-*` Artifacts，为该标签创建 GitHub Release 并上传 Windows、macOS、Ubuntu 三个安装包附件；只有该任务获得 `contents: write`，服务端发布或任一平台构建失败时不创建 Release。其他标签只生成归档与 Actions Artifacts，不创建 GitHub Release。`latest` 为可变标签，重跑或补发旧版本标签会覆盖它，生产部署建议固定 `<version>` 或 digest。
+在 `wugren/skv` 推送与 workspace 版本一致的 `v主.次.补丁` 格式的正式版本标签（各段为无多余前导零的十进制数）时，校验通过后，服务端校验和归档成功，独立的 `publish` 任务下载同一次构建的归档。只有该任务获得 `packages: write`，使用 `GITHUB_TOKEN` 登录 GHCR 并发布去掉 `v` 的版本标签，例如 `v0.1.0` 发布为 `ghcr.io/wugren/skv-server:0.1.0`，同时推送 `ghcr.io/wugren/skv-server:latest` 指向最近一次成功推送的正式版本镜像。三平台客户端安装包构建完成后，`release` 任务下载同一次运行的三个 `skv-shim-*` Artifacts，为该标签创建 GitHub Release 并上传 Windows、macOS、Ubuntu 三个安装包附件；只有该任务获得 `contents: write`，服务端发布或任一平台构建失败时不创建 Release。`latest` 为可变标签，重跑或补发旧版本标签会覆盖它，生产部署建议固定 `<version>` 或 digest。
 
-发版前同步更新 `dapp_meta/app.json` 的版本和 `dapp_meta/pikg.json` 的镜像标签、包文件名。重跑同一版本可能覆盖镜像标签和 Release 附件，请为新版本使用新标签。需要回退时使用保留的旧版本镜像或 SHA 归档和匹配的配置及数据备份。
+发版前同步更新 `src/Cargo.toml` 的 workspace 版本、`dapp_meta/app.json` 的版本和 `dapp_meta/pikg.json` 的镜像标签、包文件名，并用与 workspace 版本一致的 `v主.次.补丁` 标签触发构建。重跑同一版本可能覆盖镜像标签和 Release 附件，请为新版本使用新标签。需要回退时使用保留的旧版本镜像或 SHA 归档和匹配的配置及数据备份。
 
-正式版本标签的客户端安装包可从对应 GitHub Release 下载；也可以在同一次 GitHub Actions 运行的 Artifacts 中分别下载并解压。Artifacts 保留期按仓库设置。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本，同版本打不同标签不会改变安装版本。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
+正式版本标签的客户端安装包可从对应 GitHub Release 下载；也可以在同一次 GitHub Actions 运行的 Artifacts 中分别下载并解压。Artifacts 保留期按仓库设置。安装包的 `VERSION` 取自 `skv-shim` 的 Cargo 版本（继承 workspace 版本），并与触发构建的标签版本一致（`validate` 已校验），因此安装脚本按标签解析的资产名与安装包一致。安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
 
 | Artifact | 解压后文件 | 目标 |
 |---|---|---|
@@ -323,7 +325,7 @@ curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.s
 iex "& { $(irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1) } -Version 0.1.0"
 ```
 
-`install.sh` 按 `uname` 选择安装方式：macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并以 `sudo installer -pkg <file> -target /` 安装；Linux（x86_64，带 `apt-get`）下载 `skv-shim_VERSION_amd64.deb` 并以 `sudo apt-get install -y <file>` 安装。`install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后以管理员权限静默安装。版本参数必须符合 `主.次.补丁`（各段无多余前导零）；非法参数、平台或架构不支持、缺少必要系统工具、下载失败或安装失败时脚本非零退出并清理临时文件。
+`install.sh` 按 `uname` 选择安装方式：macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并以 `sudo installer -pkg <file> -target /` 安装；Linux（x86_64，带 `apt-get`）下载 `skv-shim_VERSION_amd64.deb` 并以 `sudo apt-get install -y <file>` 安装。`install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后以管理员权限静默安装。版本参数必须符合 `主.次.补丁`（各段无多余前导零）；非法参数、平台或架构不支持、缺少必要系统工具、下载失败或安装失败时脚本以非零状态结束并清理临时文件。`install.ps1` 不调用 `exit`：出错时以终止错误输出带 `skv-shim install:` 前缀的原因并清理临时文件，在 `irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1 | iex` 中不会关闭当前 PowerShell 窗口或会话；以独立脚本或 `powershell -File` 运行时返回非零退出码。
 
 安装脚本只负责安装，不配置服务器地址或授权 key，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。安装时需要输入管理员授权；安装包未签名，系统可能提示或限制安装。安装后重新登录，在新终端执行 `skv-shim --version` 检查命令是否可用，再执行 `skv-shim connect --server-url https://skv.example.invalid --auth-key-stdin` 完成配置并启动。
 
@@ -364,5 +366,5 @@ sudo pkgutil --forget com.buckyos.skv-shim
 
 ### 发布说明：已验证的原生 OpenSSH 版本与配置
 
-- Windows：已在 Windows x64 使用 `OpenSSH_for_Windows_9.5p2`（`C:\Windows\System32\OpenSSH\ssh.exe`、`ssh-add.exe`、`sshd.exe`）验证。`ssh-add -L` 通过 `SSH_AUTH_SOCK` 连接 `skv-shim` 命名管道；`ssh.exe` 在 `ssh_config` 中用 `IdentityAgent` 指向显式 `\\.\pipe\skv-agent-...`（配置文件中的反斜杠需写成 `\\`），并用 `IdentityFile none` 禁止本地私钥、`PubkeyAcceptedAlgorithms` 分别限定为 `ssh-ed25519` 或 `ecdsa-sha2-nistp256`、`BatchMode yes` 关闭其他认证回退；本地 `sshd.exe` 仅监听回环地址并使用 Ed25519 主机密钥。两种用户密钥的直连会话绑定与登录命令均通过。
+- Windows：已在 Windows x64 使用 `OpenSSH_for_Windows_9.5p2`（`C:\Windows\System32\OpenSSH\ssh.exe`、`ssh-add.exe`、`sshd.exe`）验证。`ssh-add -L` 通过 `SSH_AUTH_SOCK` 连接 `skv-shim` 命名管道；`ssh.exe` 在 `ssh_config` 中用 `IdentityAgent` 指向显式命名管道（验证时使用 `\\.\pipe\skv-agent-...`，当前默认前缀为 `\\.\pipe\skv-...`，配置文件中的反斜杠需写成 `\\`），并用 `IdentityFile none` 禁止本地私钥、`PubkeyAcceptedAlgorithms` 分别限定为 `ssh-ed25519` 或 `ecdsa-sha2-nistp256`、`BatchMode yes` 关闭其他认证回退；本地 `sshd.exe` 仅监听回环地址并使用 Ed25519 主机密钥。两种用户密钥的直连会话绑定与登录命令均通过。
 - Linux 与 macOS：原生 `ssh`、`ssh-add` 和 `sshd` 版本及验证配置需在对应平台验证后补充；在补足真实平台结果前不声称三平台原生验收完成。

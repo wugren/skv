@@ -35,7 +35,7 @@ mod storage;
 #[command(
     name = "skv-server",
     version,
-    about = "Local signing service and management console for skv-agent"
+    about = "Local signing service and management console for SKV"
 )]
 struct Cli {
     /// Standalone YAML or JSON configuration. Omit only in a BuckyOS App instance.

@@ -369,6 +369,53 @@ class PowerShellInstallTests(unittest.TestCase):
             return []
         return self.log.read_text(encoding="utf-8").splitlines()
 
+    def test_script_has_no_exit_statement(self):
+        command = (
+            "$errors = $null; $tokens = $null; "
+            "$ast = [System.Management.Automation.Language.Parser]::ParseFile("
+            f"{ps_quote(str(INSTALL_PS1))}, [ref]$tokens, [ref]$errors); "
+            "if (@($errors).Count) { "
+            "$errors | ForEach-Object { [Console]::Error.WriteLine($_.Message) }; exit 2 }; "
+            "$exits = @($ast.FindAll({ param($node) $node -is "
+            "[System.Management.Automation.Language.ExitStatementAst] }, $true)); "
+            "if ($exits.Count) { "
+            "[Console]::Error.WriteLine(\"exit statements: $($exits.Count)\"); exit 3 }"
+        )
+        result = subprocess.run(
+            [POWERSHELL, "-NoProfile", "-NonInteractive", "-Command", command],
+            cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failure_keeps_interactive_session_alive(self):
+        stubs = self.root / "session-stubs.ps1"
+        stubs.write_text(
+            "function Invoke-WebRequest {\n"
+            "    param([string]$Uri, [string]$OutFile, [switch]$UseBasicParsing, "
+            "[int]$MaximumRedirection = 5)\n"
+            "    throw 'simulated latest failure'\n"
+            "}\n"
+            "function Start-Process {\n"
+            "    param([string]$FilePath, [string[]]$ArgumentList, [string]$Verb, "
+            "[switch]$Wait, [switch]$PassThru)\n"
+            "    throw 'unexpected installer start'\n"
+            "}\n",
+            encoding="ascii", newline="\r\n",
+        )
+        commands = (
+            f". {ps_quote(str(stubs))}\n"
+            f"iex (Get-Content -Raw -LiteralPath {ps_quote(str(INSTALL_PS1))})\n"
+            "Write-Output 'SESSION-ALIVE'\n"
+        )
+        result = subprocess.run(
+            [POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+             "-Command", "-"],
+            input=commands, cwd=ROOT, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("SESSION-ALIVE", result.stdout)
+        self.assertIn("skv-shim install:", result.stderr)
+        self.assertIn("simulated latest failure", result.stderr)
+        self.assertNotIn("Installed skv-shim", result.stdout)
+
     def test_windows_install_default_latest(self):
         result = self.run_script()
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -478,6 +525,25 @@ class PowerShellInstallTests(unittest.TestCase):
 
 
 class DocumentationTests(unittest.TestCase):
+    def test_docs_tag_validation_and_install_errors(self):
+        docs = DOCS.read_text(encoding="utf-8")
+        for required in [
+            "`validate` 任务校验标签严格等于 `v` 加 `src/Cargo.toml` 的 `[workspace.package]` 版本",
+            "非版本标签（如 `daily`、`releases/v1.0.0`）都会使校验失败",
+            "后续 `server`、`shim`、`publish`、`release` 任务不运行",
+            "并与触发构建的标签版本一致（`validate` 已校验）",
+            "`install.ps1` 不调用 `exit`",
+            "不会关闭当前 PowerShell 窗口或会话",
+        ]:
+            with self.subTest(required=required):
+                self.assertIn(required, docs)
+        for removed in [
+            "其他标签只生成归档与 Actions Artifacts",
+            "同版本打不同标签不会改变安装版本",
+        ]:
+            with self.subTest(removed=removed):
+                self.assertNotIn(removed, docs)
+
     def test_docs_install_commands(self):
         docs = DOCS.read_text(encoding="utf-8")
         for required in [

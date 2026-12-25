@@ -223,7 +223,7 @@ mod windows {
             None => {
                 let sid = crate::win::current_user_sid()
                     .map_err(|_| EndpointError::new("could not determine current user SID"))?;
-                Ok(format!("{PIPE_PREFIX}skv-agent-{}", sid.text))
+                Ok(format!("{PIPE_PREFIX}skv-{}", sid.text))
             }
         }
     }
