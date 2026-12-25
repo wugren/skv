@@ -42,7 +42,7 @@ def bundle_sdk():
         (directory / "buckyos.js").replace(target)
 
 
-def pack_image(owner, output):
+def pack_image(owner, output, *, announce=True):
     template = SCRIPTS.parent / "dapp_meta"
     app = json.loads((template / "app.json").read_text("utf-8"))
     if owner is None:
@@ -64,11 +64,23 @@ def pack_image(owner, output):
         (meta / "pikg.json").write_text(json.dumps(project), encoding="utf-8")
         image = project["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
 
-        def image_id():
-            [details] = json.loads(subprocess.check_output(["docker", "image", "inspect", image]))
+        def inspect_image():
+            [details] = json.loads(subprocess.check_output(
+                ["docker", "image", "inspect", image], stderr=subprocess.DEVNULL))
             if (details["Os"], details["Architecture"]) != ("linux", "amd64"):
                 raise ValueError("expected the existing linux/amd64 image")
             return details["Id"]
+
+        def image_id():
+            try:
+                return inspect_image()
+            except subprocess.CalledProcessError:
+                pass
+            if subprocess.run(
+                ["docker", "pull", "--platform", "linux/amd64", image]
+            ).returncode:
+                raise ValueError(f"cannot pull Docker image {image}")
+            return inspect_image()
 
         def pikg(action, path):
             command = ["node", "node_modules/buckyos/cli/launcher.mjs", "--non-interactive",
@@ -91,7 +103,9 @@ def pack_image(owner, output):
             raise ValueError("PIKG verification failed or Docker tag changed while packaging")
         with (directory / pack["pikg_path"]).open("rb") as source, output.open("xb") as target:
             shutil.copyfileobj(source, target)
-        print(app["did"], app["version"], digest, pack["pikg_digest"], output)
+        if announce:
+            print(app["did"], app["version"], digest, pack["pikg_digest"], output)
+        return {"image_id": digest, "pikg_digest": pack["pikg_digest"]}
 
 
 def package():

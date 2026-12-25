@@ -32,11 +32,26 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 启动后访问 `http://127.0.0.1:8080/` 登录管理台，签发客户端凭据并解锁密钥库。
 
-BuckyOS 部署使用同一镜像封装 PIKG，在仓库根目录执行（需 Python 3、Node.js 24 和 npm）：
+BuckyOS 部署使用同一镜像封装 PIKG，在仓库根目录执行（需 Python 3、Node.js 24 和 npm）。本地缺少 [PIKG 配置](dapp_meta/pikg.json) 指定的镜像时，打包流程会自动拉取该镜像的 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`；拉取失败时停止打包并保留已有离线包：
 
 ```sh
 python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
 ```
+
+也可以使用专用脚本（读取同一套 `dapp_meta` 配置，不区分开发或正式渠道）。离线打包会生成 `dist/skv-agent-0.1.0.pikg`：
+
+```sh
+python scripts/pack_app.py
+```
+
+发布需要本机已安装支持 `app publish <pikg>` 的 BuckyOS CLI，默认使用 CLI 当前生效配置中的 HTTPS Zone，也可显式指定域名。脚本在隔离临时目录重新打包，不改动 `dist/` 已有离线包，并在提交前核对包、公开 Zone DID 与已登录用户：
+
+```sh
+python scripts/publish_app.py
+python scripts/publish_app.py --zone zone.example.com
+```
+
+发布成功会输出版本、摘要和应用 DID；`app publish` 会独立登录，提交前会提示再次输入用户名和密码。失败时只输出固定错误码和安全提示，不自动重试、升版或签名：登录失败、上传前失败或同版本内容冲突说明未发布或未变更；已上架但 App DID 发布失败或结果未确认时，请先核对目标 Zone 货架与应用服务再决定是否重试。完整前提、边界和手动导入方式见[模块文档](docs/modules/ssh-agent.md)。
 
 部署步骤、App 权限、网关与持久目录要求见[同一个镜像的两种部署方式](docs/modules/ssh-agent.md#同一个镜像的两种部署方式)。
 

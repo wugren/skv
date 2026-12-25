@@ -63,13 +63,30 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 两种部署都在没有匹配语言时使用英语。应用从旧名称 ssh-agent 更名后使用新的应用 DID，旧实例及其数据保留原状，不会自动迁移。
 
-**安装到 BuckyOS**。拉取上方 GHCR 版本镜像，在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的本地镜像，默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv-agent.wugren`。
+**安装到 BuckyOS**。在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的镜像；本地缺少该镜像时会自动拉取 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`，拉取失败则停止打包。脚本默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv-agent.wugren`。
 
 ```sh
 python scripts/package.py --pikg --output skv-agent-0.1.0.pikg
 ```
 
 其他发布者可用 `--pikg "$PUBLISHER_DID"` 指定自己的单标签 BNS DID。脚本仅在临时目录更新发布者、作者及对应的应用 DID，检查打包前后镜像 ID 一致并校验包。请使用新的输出文件名，核对并保留镜像 ID 和包摘要。通过目标 Zone 的应用安装器导入该包，由将要管理此实例的用户安装。发布者和安装者可为不同主体。
+
+**打包与发布 App**。本应用只有一套配置，读取 `dapp_meta/app.json` 与 `dapp_meta/pikg.json`，不区分开发或正式渠道。准备 Python 3、Node.js 24 和 npm 后，可在仓库根目录离线打包到 `dist/`；本地缺少配置的镜像时会自动拉取 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`，拉取失败则停止打包：
+
+```sh
+python scripts/pack_app.py
+```
+
+脚本复用 `scripts/package.py` 的 PIKG 打包流程，生成按元数据命名的 `dist/skv-agent-0.1.0.pikg`，并输出应用 DID、版本、镜像 ID、包摘要和路径。成功时替换 `dist/` 中同版本已有离线包，失败时保留原包且不留下临时目录；脚本不登录镜像仓库或 Zone，也不发布。
+
+发布脚本使用同一套配置，默认读取已安装 BuckyOS CLI 当前生效配置中的 HTTPS Zone 与端点，也可显式指定远程 Zone 域名。CLI 默认位于 `BUCKYOS_ROOT` 下的 `bin/buckyos.cmd`（Windows，默认 `C:\buckyos`）或 `bin/buckyos`（其他平台，默认 `/opt/buckyos`），可用 `BUCKYOS_ROOT` 指定安装目录，且需支持 `app publish <pikg>`（例如 0.7.233）：
+
+```sh
+python scripts/publish_app.py
+python scripts/publish_app.py --zone zone.example.com
+```
+
+脚本在隔离临时目录重新打包，不读取、移动或覆盖 `dist/` 中已有离线包；核对包信息、公开 Zone DID 和已登录用户后只调用一次 `app publish`。成功时输出版本、摘要和应用 DID。CLI 会独立登录，提交前会提示再次输入用户名和密码，有密码的会话还可能按提示确认。失败时脚本只输出固定错误码和安全提示，不回显 CLI 原始输出或凭据，不自动重试、升版或签名：登录失败、上传前失败或同版本内容冲突说明未发布或未变更；已上架但 App DID 发布失败或结果未确认时，请先核对目标 Zone 的货架与应用服务，再决定是否重试。发布者和安装者可为不同主体；其他发布者仍可用上方 `--pikg` 命令生成包后手动导入。
 
 - App 不传 `--config`。节点按 BuckyOS 的 `src/kernel/node_daemon/src/app_loader.rs` 注入 `BUCKYOS_APP_DID`、`BUCKYOS_APP_ID`、`BUCKYOS_APP_INSTANCE_ID`、`BUCKYOS_OWNER_USER_ID`、`BUCKYOS_APP_TOKEN`、`BUCKYOS_ZONE_CONFIG`、`BUCKYOS_HOST_GATEWAY` 和 `BUCKYOS_DATA_DIR`。实例 ID 必须是 `<app_id>@<安装者>`。混用本地配置、标记不完整、平台初始化失败都停止启动。服务通过受信任的内部网关 3180 端口调用 Verify Hub 和 Control Panel，必须隔离这段 HTTP 链路。禁止在镜像、日志、手工配置中放入运行时令牌。
 - 单个 `www` Web 端点映射容器 HTTP 8080，`scope` 为空字符串，`allow_guest` 为真。确认安装后的网关仍允许访客请求到达应用，否则无 Cookie 的 shim 会被重定向。对外仅开放受信任的 HTTPS 域名，保留 Authorization、Host、Origin、WebSocket 升级和平台的 `/sso_refresh` 路由。用宿主机防火墙或网络策略限制映射端口只供网关访问，尤其要检查 Docker 发布端口的转发规则。从外部网络验证直连失败后再接入真实密钥。

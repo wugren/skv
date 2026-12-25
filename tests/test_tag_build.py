@@ -303,6 +303,7 @@ if [[ $1 == login ]]; then
     [[ $(</dev/stdin) == fixture-token ]] || exit 1
 fi
 if [[ $1 == "$FAIL" ]]; then exit 23; fi
+if [[ $1 == pull && $FAIL == image ]]; then exit 23; fi
 if [[ $1 == image ]]; then
     echo '[{"Os":"linux","Architecture":"amd64","Id":"fixture-id"}]'
 fi
@@ -442,7 +443,9 @@ esac
         if missing:
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
-            self.assertEqual(self.log.read_text().splitlines(), [inspect])
+            self.assertEqual(self.log.read_text().splitlines(), [
+                inspect, f"pull --platform linux/amd64 {self.registry}:0.1.0",
+            ])
             return
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(),
