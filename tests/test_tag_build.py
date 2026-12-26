@@ -360,8 +360,11 @@ if [[ $1 == login ]]; then
 fi
 if [[ $1 == "$FAIL" ]]; then exit 23; fi
 if [[ $1 == pull && $FAIL == image ]]; then exit 23; fi
+if [[ $1 == pull ]]; then
+    echo "Digest: sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+fi
 if [[ $1 == image ]]; then
-    echo '[{"Os":"linux","Architecture":"amd64","Id":"fixture-id"}]'
+    echo '[{"Os":"linux","Architecture":"amd64","Id":"fixture-id","RepoDigests":["ghcr.io/wugren/skv-server@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}]'
 fi
 """)
         self.stub("python3", '[[ $* == "scripts/package.py --buckyos-web" ]]')
@@ -517,16 +520,15 @@ if [[ -n ${GH_FAIL:-} && "$1 $2" == "$GH_FAIL" ]]; then exit 23; fi
         meta = json.loads((ROOT / "dapp_meta/pikg.json").read_text(encoding="utf-8"))
         image = meta["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
         inspect = f"image inspect {image}"
+        pull = f"pull --platform linux/amd64 {image}"
         if missing:
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(output.exists())
-            self.assertEqual(self.log.read_text().splitlines(), [
-                inspect, f"pull --platform linux/amd64 {image}",
-            ])
+            self.assertEqual(self.log.read_text().splitlines(), [pull])
             return
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.log.read_text().splitlines(),
-                         [inspect, "npm", "pikg build", "pikg pack", "pikg info", inspect])
+                         [pull, inspect, "npm", "pikg build", "pikg pack", "pikg info", inspect])
         with zipfile.ZipFile(output) as archive:
             return json.loads(archive.read("APPDOC.json"))
 

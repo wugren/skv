@@ -32,13 +32,13 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 启动后访问 `http://127.0.0.1:8080/` 登录管理台，签发客户端凭据并解锁密钥库。
 
-BuckyOS 部署使用同一镜像封装 PIKG，在仓库根目录执行（需 Python 3、Node.js 24 和 npm）。本地缺少 [PIKG 配置](dapp_meta/pikg.json) 指定的镜像时，打包流程会自动拉取该镜像的 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`；拉取失败时停止打包并保留已有离线包：
+BuckyOS 部署使用同一镜像封装 PIKG，在仓库根目录执行（需 Python 3、Node.js 24 和 npm）。每次打包前总是拉取并核对 [PIKG 配置](dapp_meta/pikg.json) 指定的远端 tag 镜像（linux/amd64），不复用本地已有 tag；私有镜像需先执行 `docker login ghcr.io`；拉取或核对失败时停止打包并保留已有离线包：
 
 ```sh
 python scripts/package.py --pikg --output skv-0.1.0.pikg
 ```
 
-也可以使用专用脚本（读取同一套 `dapp_meta` 配置，不区分开发或正式渠道）。离线打包会生成 `dist/skv-0.1.0.pikg`；AppDoc 通过 `presentation` 提供 BuckyOS 10 种语言的显示名与描述“一个支持远程签名的SSH密钥库”，并通过 `presentation.links.app_icon_url` 指向服务端内嵌的 `icon.svg`（相对应用 web host，解析为 `/icon.svg`，蓝底白色钥匙应用图标）：
+也可以使用专用脚本（读取同一套 `dapp_meta` 配置，不区分开发或正式渠道）。打包会生成 `dist/skv-0.1.0.pikg`；AppDoc 通过 `presentation` 提供 BuckyOS 10 种语言的显示名与描述“一个支持远程签名的SSH密钥库”，并通过 `presentation.links.app_icon_url` 指向服务端内嵌的 `icon.svg`（相对应用 web host，解析为 `/icon.svg`，蓝底白色钥匙应用图标）：
 
 ```sh
 python scripts/pack_app.py
@@ -59,7 +59,7 @@ python scripts/publish_app.py --zone zone.example.com
 
 `skv-shim` 安装包发布在 [GitHub Releases](https://github.com/wugren/skv/releases)，安装脚本位于仓库 `packaging/` 源码路径。正式版本提供 Windows x64、macOS（Intel/Apple Silicon）与 Ubuntu amd64 安装包。
 
-安装脚本默认安装 GitHub 最新正式 Release 版本，也可用命令行参数指定版本（不读取环境变量）。脚本只负责安装，不配置服务器地址或授权 key；安装时需要管理员授权，安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
+安装脚本默认安装 GitHub 最新正式 Release 版本，也可用命令行参数指定版本（不读取环境变量）。脚本只负责安装和尝试启动服务，不配置服务器地址或授权 key；安装时需要管理员授权，安装包未做证书签名或 Apple 公证，系统可能提示或限制安装。
 
 ### macOS 与 Ubuntu
 
@@ -76,6 +76,8 @@ curl -fsSL https://raw.githubusercontent.com/wugren/skv/main/packaging/install.s
 ```
 
 `install.sh` 在 macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并用 `sudo installer` 安装；在 Ubuntu/Linux（x86_64）下载 `skv-shim_VERSION_amd64.deb` 并用 `sudo apt-get install` 安装。
+
+Ubuntu 安装包已注册 systemd 用户服务。一键安装后会尝试以当前普通用户身份启动，可用 `systemctl --user status skv-shim.service` 查看。重启后服务随用户管理器启动，通常在首次登录时启动。安装脚本不启用 linger，也不会解除服务屏蔽。
 
 ### Windows
 

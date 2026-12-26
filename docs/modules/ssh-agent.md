@@ -63,7 +63,7 @@ docker run --rm -p 127.0.0.1:8080:8080 \
 
 两种部署都在没有匹配语言时使用英语。应用在 `dapp_meta/app.json` 的 `presentation` 中为 `title`、`summary` 与 `description` 提供 BuckyOS 支持的 10 种语言（`en`、`zh-CN`、`zh-TW`、`ja`、`ko`、`fr`、`de`、`es`、`ru`、`ar`）的显示名与描述，安装确认页和桌面按当前语言选择文案，缺失时回退基础语言、英语或首个非空值。BuckyOS 桌面通过 `presentation.links.app_icon_url` 读取应用图标；本应用将其设为相对应用 web host 的 `icon.svg`，由服务端内嵌的匿名静态资源 `/icon.svg` 提供，内容与管理台品牌标记相同的蓝底白色钥匙 SVG。`presentation.icons` 需要对象 ID 且当前不向浏览器提供，保持为空。修改管理台页面或该图标资源后，需重新构建服务端镜像并重新打包 PIKG 才会在运行应用中生效。应用先后从旧名称 ssh-agent、skv-agent 更名为 SKV（显示名 SSH Key Vault，应用 DID `did:bns:skv.wugren`）；旧实例及其数据保留原状，不会自动迁移。
 
-**安装到 BuckyOS**。在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的镜像；本地缺少该镜像时会自动拉取 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`，拉取失败则停止打包。脚本默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv.wugren`。
+**安装到 BuckyOS**。在对应版本的仓库根目录准备 Python 3、Node.js 24 和 npm。脚本使用 [PIKG 配置](../../dapp_meta/pikg.json) 指定的镜像；每次打包前总是拉取并核对远端 tag 的 linux/amd64 镜像，不复用本地已有 tag，私有镜像需先执行 `docker login ghcr.io`，拉取或核对失败则停止打包并保留已有离线包。脚本默认使用 [AppDoc](../../dapp_meta/app.json) 中的发布者 `did:bns:wugren`，应用 DID 为 `did:bns:skv.wugren`。
 
 ```sh
 python scripts/package.py --pikg --output skv-0.1.0.pikg
@@ -71,7 +71,7 @@ python scripts/package.py --pikg --output skv-0.1.0.pikg
 
 其他发布者可用 `--pikg "$PUBLISHER_DID"` 指定自己的单标签 BNS DID。脚本仅在临时目录更新发布者、作者及对应的应用 DID，检查打包前后镜像 ID 一致并校验包。请使用新的输出文件名，核对并保留镜像 ID 和包摘要。通过目标 Zone 的应用安装器导入该包，由将要管理此实例的用户安装。发布者和安装者可为不同主体。
 
-**打包与发布 App**。本应用只有一套配置，读取 `dapp_meta/app.json` 与 `dapp_meta/pikg.json`，不区分开发或正式渠道。准备 Python 3、Node.js 24 和 npm 后，可在仓库根目录离线打包到 `dist/`；本地缺少配置的镜像时会自动拉取 linux/amd64 版本，私有镜像需先执行 `docker login ghcr.io`，拉取失败则停止打包：
+**打包与发布 App**。本应用只有一套配置，读取 `dapp_meta/app.json` 与 `dapp_meta/pikg.json`，不区分开发或正式渠道。准备 Python 3、Node.js 24 和 npm 后，可在仓库根目录打包输出到 `dist/`；每次打包前总是拉取并核对配置镜像的远端 tag（linux/amd64），不复用本地已有 tag，私有镜像需先执行 `docker login ghcr.io`，拉取或核对失败则停止打包并保留已有离线包：
 
 ```sh
 python scripts/pack_app.py
@@ -327,7 +327,7 @@ iex "& { $(irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windo
 
 `install.sh` 按 `uname` 选择安装方式：macOS（arm64/x86_64）下载 `skv-shim-VERSION.pkg` 并以 `sudo installer -pkg <file> -target /` 安装；Linux（x86_64，带 `apt-get`）下载 `skv-shim_VERSION_amd64.deb` 并以 `sudo apt-get install -y <file>` 安装。`install.ps1` 要求 Windows x64，下载 `skv-shim_VERSION_amd64_Setup.exe` 后以管理员权限静默安装。版本参数必须符合 `主.次.补丁`（各段无多余前导零）；非法参数、平台或架构不支持、缺少必要系统工具、下载失败或安装失败时脚本以非零状态结束并清理临时文件。`install.ps1` 不调用 `exit`：出错时以终止错误输出带 `skv-shim install:` 前缀的原因并清理临时文件，在 `irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windows/install.ps1 | iex` 中不会关闭当前 PowerShell 窗口或会话；以独立脚本或 `powershell -File` 运行时返回非零退出码。
 
-安装脚本只负责安装，不配置服务器地址或授权 key，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。安装时需要输入管理员授权；安装包未签名，系统可能提示或限制安装。安装后重新登录，在新终端执行 `skv-shim --version` 检查命令是否可用，再执行 `skv-shim connect --server-url https://skv.example.invalid --auth-key-stdin` 完成配置并启动。
+安装脚本只负责安装和尝试启动服务，不配置服务器地址或授权 key，不写用户配置、SSH 文件或 `SSH_AUTH_SOCK`。安装时需要输入管理员授权；安装包未签名，系统可能提示或限制安装。安装后重新登录，在新终端执行 `skv-shim --version` 检查命令是否可用，再执行 `skv-shim connect --server-url https://skv.example.invalid --auth-key-stdin` 完成配置并启动。
 
 #### 在 Linux 上运行镜像
 
@@ -345,7 +345,7 @@ iex "& { $(irm https://raw.githubusercontent.com/wugren/skv/main/packaging/windo
 
 - **Windows** 运行 `Setup.exe`，默认目录为 `%ProgramFiles%\skv-shim`。机器级 `HKLM\Software\Microsoft\Windows\CurrentVersion\Run` 的 `skv-shim` 项在交互登录时调用无窗口启动器。可在任务管理器的“启动应用”中禁用或启用该启动器。手动运行目录中的 `skv-shim.exe`。在“已安装的应用”中卸载，文件占用时升级或卸载可能需要重启。
 - **macOS** 运行 PKG，`/Library/LaunchAgents/com.buckyos.skv-shim.plist` 直接启动受管理员权限保护的 `/Library/Application Support/com.buckyos.skv-shim/skv-shim`。命令行入口 `/usr/local/bin/skv-shim` 是指向该程序的符号链接。在当前图形会话运行 `launchctl disable "gui/$(id -u)/com.buckyos.skv-shim"` 禁用，改用 `launchctl enable` 加同一参数恢复，下次登录生效。卸载时若当前用户已加载代理，先执行 `launchctl bootout "gui/$(id -u)/com.buckyos.skv-shim"`，再移除下列文件及安装收据。
-- **Ubuntu** 执行 `sudo apt install ./skv-shim_VERSION_amd64.deb`，安装 `/usr/bin/skv-shim`。包内的 `default.target.wants` 链接使 `skv-shim.service` 随 systemd 用户管理器启动，适用于启动用户管理器的桌面和 SSH 会话。安装不会启用 linger，已有 linger 或并行会话可能使管理器跨登录持续运行。安装或修改配置后可用 `systemctl --user daemon-reload` 和 `systemctl --user start skv-shim.service` 启动。执行 `systemctl --user mask --now skv-shim.service` 停用，执行 `systemctl --user unmask skv-shim.service` 恢复，卸载用 `sudo apt remove skv-shim`。
+- **Ubuntu** 执行 `sudo apt install ./skv-shim_VERSION_amd64.deb`，安装 `/usr/bin/skv-shim`。包内的 `default.target.wants` 链接使 `skv-shim.service` 随 systemd 用户管理器启动，适用于启动用户管理器的桌面和 SSH 会话。一键脚本在 /tmp 下下载公开安装包，下载完成后允许 _apt 读取，退出时清理临时目录。安装成功后脚本会以调用它的普通用户身份检查并尝试启动已启用的服务，不会解除屏蔽。可在该用户的终端用 `systemctl --user status skv-shim.service` 查看状态。安装不会启用 linger，重启后通常在首次登录时自启，已有 linger 或并行会话可能使管理器跨登录持续运行。安装或修改配置后可用 `systemctl --user daemon-reload` 和 `systemctl --user start skv-shim.service` 启动。执行 `systemctl --user mask --now skv-shim.service` 停用，执行 `systemctl --user unmask skv-shim.service` 恢复，卸载用 `sudo apt remove skv-shim`。
 
 macOS 卸载时先检查命令行链接是否仍指向本包。
 

@@ -5,6 +5,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -73,6 +74,26 @@ case "$url" in
     {download}
     ;;
 esac
+""")
+        if os_name == "Linux":
+            write_executable(bin_dir / "id", 'echo "${TEST_UID:-1000}"\n')
+            write_executable(bin_dir / "systemctl", """echo "systemctl $*" >> "$(dirname "$0")/calls.log"
+case "$3" in
+  --property=Wants)
+    if [ "$FAIL_STEP" = "missing" ]; then
+      echo "other.service skv-shim.service.backup"
+    else
+      echo "one.service skv-shim.service other.service"
+    fi
+    ;;
+  --property=LoadState)
+    if [ "$FAIL_STEP" = "masked" ]; then echo masked; else echo loaded; fi
+    ;;
+  *) [ "$2" != "$FAIL_STEP" ] ;;
+esac
+""")
+            write_executable(bin_dir / "loginctl", """echo "loginctl $*" >> "$(dirname "$0")/calls.log"
+exit 1
 """)
         if "sudo" not in missing:
             fail = "exit 100" if install_fail else "exit 0"
@@ -161,6 +182,81 @@ exit 0
                 self.assertIn(f"sudo-file {package}", log)
                 self.assertIn(f"Installed skv-shim {version}.", result.stdout)
                 self.assertFalse(self.path_exists(str(Path(package).parent)), package)
+
+    @unittest.skipUnless(sys.platform == "linux" and os.geteuid() == 0, "requires Linux root and _apt")
+    def test_ubuntu_apt_access(self):
+        for mask in ("022", "077"):
+            with self.subTest(mask=mask):
+                bin_dir = self.make_stubs(os_name="Linux", arch="x86_64")
+                write_executable(bin_dir / "sudo", """set -eu
+test "$1" = apt-get
+runuser -u _apt -- sh -ec '
+    cat "$1" >/dev/null
+    test ! -w "$1"
+    test ! -w "${1%/*}"
+' sh "$4"
+""")
+                env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", TMPDIR=str(self.root))
+                result = subprocess.run([SH, "-c", 'umask "$1"; exec sh "$2"', "sh", mask, str(INSTALL_SH)],
+                                        env=env, text=True, capture_output=True)
+                package = next(c.split(" ", 1)[1] for c in self.calls(bin_dir) if c.startswith("download-file "))
+                self.assertFalse(Path(package).parent.exists())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.root.stat().st_mode & 0o777, 0o700)
+
+    def test_ubuntu_user_service(self):
+        bin_dir = self.make_stubs(os_name="Linux", arch="x86_64")
+        home = self.root / "home"
+        home.mkdir()
+        for count in (1, 2):
+            result = self.run_script(bin_dir, env_extra={"HOME": str(home), "XDG_CONFIG_HOME": str(home)})
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn("User service active", result.stdout)
+            self.assertIn("systemctl --user status skv-shim.service", result.stdout)
+            calls = self.calls(bin_dir)
+            self.assertEqual([c for c in calls if c.startswith(("systemctl ", "loginctl "))], [
+                "systemctl --user daemon-reload",
+                "systemctl --user show --property=Wants --value default.target",
+                "systemctl --user show --property=LoadState --value skv-shim.service",
+                "systemctl --user start skv-shim.service",
+                "systemctl --user is-active --quiet skv-shim.service",
+            ] * count)
+            self.assertFalse(any(c.startswith("sudo ") and not c.startswith("sudo apt-get ") for c in calls))
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_ubuntu_user_service_unavailable(self):
+        steps = ["daemon-reload", "show", "show", "start", "is-active"]
+        for count, step in enumerate(["root", "daemon-reload", "missing", "masked", "start", "is-active"]):
+            with self.subTest(step=step):
+                bin_dir = self.make_stubs(os_name="Linux", arch="x86_64")
+                env = {"TEST_UID": "0"} if step == "root" else {"FAIL_STEP": step}
+                result = self.run_script(bin_dir, env_extra=env)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Installed skv-shim", result.stdout)
+                self.assertNotIn("User service active", result.stdout)
+                self.assertIn("systemctl --user status skv-shim.service", result.stderr)
+                calls = self.calls(bin_dir)
+                self.assertEqual([c.split()[2] for c in calls if c.startswith("systemctl ")],
+                                 steps[:count])
+                self.assertFalse(any("loginctl" in c or "sudo systemctl" in c for c in calls))
+
+    def test_ubuntu_install_failures(self):
+        for stage in ("download", "chmod", "install"):
+            with self.subTest(stage=stage):
+                bin_dir = self.make_stubs(os_name="Linux", arch="x86_64", install_fail=stage == "install")
+                if stage == "chmod":
+                    write_executable(bin_dir / "chmod", "exit 1\n")
+                if stage == "download":
+                    with (bin_dir / "curl").open("a") as script:
+                        script.write("exit 22\n")
+                result = self.run_script(bin_dir, ("--version", "1.0.1"))
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("skv-shim install:", result.stderr)
+                calls = self.calls(bin_dir)
+                package = next(c.split(" ", 1)[1] for c in calls if c.startswith("download-file "))
+                self.assertFalse(self.path_exists(str(Path(package).parent)))
+                self.assertEqual(any(c.startswith("sudo ") for c in calls), stage == "install")
+                self.assertFalse(any(c.startswith(("systemctl ", "loginctl ")) for c in calls))
 
     def test_unsupported_platform_and_architecture(self):
         cases = [

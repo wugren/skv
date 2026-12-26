@@ -70,23 +70,39 @@ def pack_image(owner, output, *, announce=True):
         (meta / "pikg.json").write_text(json.dumps(project), encoding="utf-8")
         image = project["sub_pkgs"]["amd64_docker_image"]["source"]["image"]
 
+        def image_repository(reference):
+            repo = reference.split("@", 1)[0]
+            slash = repo.rfind("/")
+            colon = repo.rfind(":")
+            return repo[:colon] if colon > slash else repo
+
         def inspect_image():
             [details] = json.loads(subprocess.check_output(
                 ["docker", "image", "inspect", image], stderr=subprocess.DEVNULL))
             if (details["Os"], details["Architecture"]) != ("linux", "amd64"):
                 raise ValueError("expected the existing linux/amd64 image")
-            return details["Id"]
+            return details
 
         def image_id():
-            try:
-                return inspect_image()
-            except subprocess.CalledProcessError:
-                pass
-            if subprocess.run(
-                ["docker", "pull", "--platform", "linux/amd64", image]
-            ).returncode:
+            return inspect_image()["Id"]
+
+        def pulled_image_id():
+            completed = subprocess.run(
+                ["docker", "pull", "--platform", "linux/amd64", image],
+                stdout=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            )
+            if completed.returncode:
                 raise ValueError(f"cannot pull Docker image {image}")
-            return inspect_image()
+            digests = re.findall(
+                r"^Digest:\s+(sha256:[0-9a-f]{64})\s*$", completed.stdout or "", re.MULTILINE
+            )
+            if len(digests) != 1:
+                raise ValueError(f"cannot verify remote Docker image tag {image}")
+            details = inspect_image()
+            expected = f"{image_repository(image)}@{digests[0]}"
+            if expected not in (details.get("RepoDigests") or []):
+                raise ValueError(f"pulled Docker image does not match remote tag {image}")
+            return details["Id"]
 
         def pikg(action, path):
             command = ["node", "node_modules/buckyos/cli/launcher.mjs", "--non-interactive",
@@ -100,7 +116,7 @@ def pack_image(owner, output, *, announce=True):
                 raise ValueError(f"PIKG {action} failed ({code})")
             return result["data"]
 
-        digest = image_id()
+        digest = pulled_image_id()
         install_tools(directory)
         build = pikg("build", meta)
         pack = pikg("pack", build["dist_dir"])

@@ -79,13 +79,42 @@ esac
 need() {
     command -v "$1" >/dev/null 2>&1 || fail "required command not found: $1"
 }
+
+user_service_enabled() {
+    # is-enabled can report "disabled" for the vendor link in /usr/lib/systemd/user.
+    # Check what the user manager actually loads at login, including local masks.
+    wants=$(systemctl --user show --property=Wants --value default.target) || return 1
+    case " $wants " in
+        *" $1 "*) [ "$(systemctl --user show --property=LoadState --value "$1")" = loaded ] ;;
+        *) return 1 ;;
+    esac
+}
+
+start_user_service() {
+    unit=skv-shim.service
+    if ! uid=$(id -u) || [ "$uid" = 0 ]; then
+        printf 'Skipping user service startup. Check from a regular login: systemctl --user status %s\n' "$unit" >&2
+    elif ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user daemon-reload; then
+        printf 'Cannot reach the systemd user manager. Check after login: systemctl --user status %s\n' "$unit" >&2
+    elif ! user_service_enabled "$unit"; then
+        printf 'Cannot confirm login startup. Check: systemctl --user status %s\n' "$unit" >&2
+    elif systemctl --user start "$unit" && systemctl --user is-active --quiet "$unit"; then
+        printf 'User service active. Starts with your user manager (normally at login). Check: systemctl --user status %s\n' "$unit"
+    else
+        printf 'User service startup failed. Check: systemctl --user status %s\n' "$unit" >&2
+    fi
+}
+
 need curl
 need mktemp
 need sudo
 if [ "$platform" = "macos" ]; then
     need installer
+    tmpbase=${TMPDIR:-/tmp}
 else
     need apt-get
+    # A private TMPDIR can prevent _apt from traversing the parent path.
+    tmpbase=/tmp
 fi
 
 tmpdir=""
@@ -111,7 +140,7 @@ if [ "$version_seen" -eq 0 ]; then
     fi
 fi
 
-tmpdir=$(mktemp -d "${TMPDIR:-/tmp}/skv-shim.XXXXXX") || fail "could not create temporary directory"
+tmpdir=$(mktemp -d "$tmpbase/skv-shim.XXXXXX") || fail "could not create temporary directory"
 
 if [ "$platform" = "macos" ]; then
     asset="skv-shim-${version}.pkg"
@@ -127,11 +156,16 @@ else
     printf 'Downloading %s...\n' "$asset"
     curl -fsSL --proto '=https' --proto-redir '=https' -o "$package" "$RELEASES/download/v$version/$asset" ||
         fail "failed to download $asset for version $version"
+    # Let _apt read the completed public release without listing or writing the directory.
+    chmod 0644 "$package" && chmod 0711 "$tmpdir" || fail "could not make the package readable by _apt"
     printf 'Installing skv-shim %s (administrator authorization required)...\n' "$version"
     sudo apt-get install -y "$package" || fail "skv-shim installation failed"
 fi
 
 printf '\n'
 printf 'Installed skv-shim %s.\n' "$version"
+if [ "$platform" = "ubuntu" ]; then
+    start_user_service
+fi
 printf 'Open a new terminal and run: skv-shim --version\n'
 printf 'Connect to your server: skv-shim connect --server-url https://skv.example.invalid --auth-key-stdin\n'
