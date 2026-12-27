@@ -116,3 +116,17 @@ skv-shim add <host>
 ```
 
 也可以直接从 GitHub Release 手工下载对应平台安装包，按 [安装与登录自启](docs/modules/ssh-agent.md#安装与登录自启) 手动安装。`skv-shim` 的配置示例见 [config.example.yaml](src/skv-shim/config.example.yaml)。
+
+### Windows Pageant 兼容模式
+
+使用 PuTTY、Plink 等客户端时，可在 PowerShell 中启用 Pageant 兼容模式，与 OpenSSH 共用远程签名服务。该模式默认关闭，仅适用于当前用户的默认后台 Agent。
+
+| 命令 | 作用 |
+| --- | --- |
+| `skv-shim pageant enable` | 启用 Pageant。若尚未配置连接，先保存设置，待 `skv-shim connect` 成功后开始监听。 |
+| `skv-shim pageant status` | 查看已保存的开关和实际监听状态。命名管道（`Named pipe`）和窗口（`Window IPC`）均显示 `listening` 表示已开始监听。 |
+| `skv-shim pageant disable` | 关闭 Pageant，保留 OpenSSH 支持和服务器连接配置。 |
+
+切换开关可能会重启后台 Agent，正在进行的登录可能需要重试。若 `status` 显示 `Pageant: enabled` 但两个入口均为 `stopped`，请检查是否有其他代理占用 Pageant。退出冲突的代理后，再次执行 `skv-shim pageant enable`。
+
+启用 Pageant 不会更改密钥权限。客户端凭据需具备 `list_keys`、`sign` 和目标密钥的使用权限。对于未发送会话绑定的客户端，还需显式授予 `sign_unbound`。授权前请阅读 [Windows Pageant 兼容模式](docs/modules/ssh-agent.md#windows-pageant-兼容模式) 中的安全说明。
