@@ -39,9 +39,9 @@ async fn probe(name: &str, config: &ShimConfig) -> Result<(), String> {
 async fn start(
     dir: &Path,
     remove_env: Option<&str>,
-    expected: Option<&str>,
+    expected: &str,
 ) -> Result<instance::Snapshot, String> {
-    let mut child = instance::spawn(remove_env, expected)?;
+    let mut child = instance::spawn(remove_env, Some(expected))?;
     let pid = child.id().to_string();
     let result = timeout(Duration::from_secs(10), async {
         loop {
@@ -52,7 +52,7 @@ async fn start(
                 if current.id.split(':').next() != Some(pid.as_str()) {
                     return Err("another managed Agent started; retry".into());
                 }
-                if expected.is_none_or(|value| value == current.fingerprint) {
+                if expected == current.fingerprint {
                     return Ok(current);
                 }
             }
@@ -86,30 +86,39 @@ fn selected_fingerprint() -> Option<String> {
 pub(crate) struct Restart<'a> {
     pub dir: &'a Path,
     pub current: Option<&'a instance::Snapshot>,
+    pub original: Option<&'a [u8]>,
+    pub previous: &'a str,
     pub expected: &'a str,
     pub remove_env: Option<&'a str>,
 }
 
 impl Restart<'_> {
+    fn check_original(&self) -> Result<(), String> {
+        if connection::snapshot(self.dir)?.as_ref().map(|v| v.as_slice()) != self.original {
+            return Err("configuration changed during restart; retry".into());
+        }
+        Ok(())
+    }
+
     pub async fn run(
         self,
         apply: impl FnOnce() -> Result<(), String>,
-        rollback: impl FnOnce() -> Result<(), String>,
+        rollback: Option<impl FnOnce() -> Result<(), String>>,
         verify: impl Future<Output = Result<(), String>>,
     ) -> Result<instance::Snapshot, String> {
-        let previous = self.current.map(|s| s.fingerprint.as_str());
-        if let Some(active) = previous.filter(|value| !value.is_empty()) {
-            if selected_fingerprint().as_deref() != Some(active) {
-                return Err("configuration on disk differs from the running Agent; restore the file or restart the Agent first".into());
-            }
-        }
+        // The live snapshot identifies which process to stop. Only the saved
+        // settings can be reloaded if activation fails.
+        self.check_original()?;
         instance::stop_if_current(self.dir, self.current).await?;
-        if let Err(error) = apply() {
-            start(self.dir, self.remove_env, previous).await
-                .map_err(|_| "save failed and previous Agent could not be restarted")?;
+        if let Err(error) = self.check_original().and_then(|_| apply()) {
+            if rollback.is_none() || selected_fingerprint().as_deref().unwrap_or_default() != self.previous {
+                return Err(error);
+            }
+            start(self.dir, self.remove_env, self.previous).await
+                .map_err(|_| "save failed and Agent could not restart with saved settings")?;
             return Err(error);
         }
-        let error = match start(self.dir, self.remove_env, Some(self.expected)).await {
+        let error = match start(self.dir, self.remove_env, self.expected).await {
             Ok(started) => match verify.await {
                 Ok(()) => return Ok(started),
                 Err(error) => {
@@ -122,9 +131,10 @@ impl Restart<'_> {
         if instance::snapshot(self.dir)?.is_some() {
             return Err("activation failed and another Agent is running; check settings".into());
         }
+        let Some(rollback) = rollback else { return Err(error) };
         rollback().map_err(|_| "activation failed and settings could not be restored")?;
-        start(self.dir, self.remove_env, previous).await
-            .map_err(|_| "activation failed and previous Agent could not be restarted")?;
+        start(self.dir, self.remove_env, self.previous).await
+            .map_err(|_| "activation failed and Agent could not restart with saved settings")?;
         Err(error)
     }
 }
@@ -147,13 +157,12 @@ pub(crate) async fn activate(config: ShimConfig, remove_env: Option<&str>) -> Re
         .map_err(|_| "could not initialize HTTP client")?;
     if let Err(error) = client.list_keys().await {
         if current.is_none() && instance::snapshot(&dir)?.is_none() && selected_fingerprint().is_none() {
-            start(&dir, remove_env, Some("")).await?;
+            start(&dir, remove_env, "").await?;
         }
         return Err(error.to_string());
     }
 
     // A human can edit the files independently of the transaction lock.
-    // Never stop an Agent if a rollback would load a different identity.
     if instance::snapshot(&dir)? != current
         || connection::snapshot(&dir)? != saved
         || selected_fingerprint() != previous
@@ -167,12 +176,14 @@ pub(crate) async fn activate(config: ShimConfig, remove_env: Option<&str>) -> Re
         let restart = Restart {
             dir: &dir,
             current: current.as_ref(),
+            original,
+            previous: previous.as_deref().unwrap_or_default(),
             expected: &expected,
             remove_env,
         };
         restart.run(
             || {
-                if connection::snapshot(&dir)? != saved || selected_fingerprint() != previous {
+                if selected_fingerprint() != previous {
                     return Err("configuration changed while stopping the Agent; retry".into());
                 }
                 if changed {
@@ -180,12 +191,12 @@ pub(crate) async fn activate(config: ShimConfig, remove_env: Option<&str>) -> Re
                 }
                 Ok(())
             },
-            || {
+            Some(|| {
                 if changed {
                     connection::save(&dir, Some(&bytes), original)?;
                 }
                 Ok(())
-            },
+            }),
             probe(&name, &config),
         ).await?;
     }

@@ -25,6 +25,9 @@ mod agent;
 #[path = "../src/client.rs"]
 mod client;
 #[allow(dead_code)]
+#[path = "../src/connect.rs"]
+mod restart;
+#[allow(dead_code)]
 #[path = "../src/instance.rs"]
 mod instance;
 #[path = "pageant/ipc.rs"]
@@ -313,6 +316,95 @@ fn openssh_list(pipe: &File, server: &Server) {
         server.list(json!({"result":{"keys":[]}}));
         assert_eq!(job.join().unwrap().unwrap(), EMPTY);
     });
+}
+
+#[test]
+fn unit_restart_distinguishes_concurrent_changes() {
+    support::isolated("unit_restart_distinguishes_concurrent_changes", || {
+        let dir = connection::directory().unwrap();
+        let original = connection::encode(None, false).unwrap();
+        let update = connection::encode(None, true).unwrap();
+        connection::save(&dir, None, Some(&original)).unwrap();
+        let stale = instance::Snapshot {
+            id: "previous".into(),
+            fingerprint: "old-connection".into(),
+            pageant: Some(false),
+        };
+        let rt = Runtime::new().unwrap();
+        let attempt = || {
+            let restart = restart::Restart {
+                dir: &dir,
+                current: Some(&stale),
+                original: Some(&original),
+                previous: "",
+                expected: "",
+                remove_env: None,
+            };
+            rt.block_on(restart.run(
+                || panic!("must not apply"),
+                Some(|| panic!("must not roll back")),
+                std::future::ready(Ok(())),
+            )).unwrap_err()
+        };
+        // The pre-existing mismatch passes the file check, but the old instance is gone.
+        assert!(attempt().contains("Agent changed before restart"));
+        connection::save(&dir, Some(&original), Some(&update)).unwrap();
+        assert!(attempt().contains("configuration changed during restart"));
+        assert!(connection::snapshot(&dir).unwrap().unwrap().as_slice() == update.as_slice());
+    });
+}
+
+#[test]
+fn dv_pageant_with_changed_settings() {
+    let _guard = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = Profile::isolated();
+    let first = Server::new();
+    let second = Server::new();
+    profile.start(&first);
+    let pid = profile.pid();
+    let path = profile.dir.join("config.yaml");
+    let saved = fs::read_to_string(&path).unwrap();
+    let edited = saved.replace(&first.url, &second.url).replace(&first.token, &second.token);
+    fs::write(&path, &edited).unwrap();
+    profile.check("status", false, false);
+    profile.check("disable", false, false);
+    assert_eq!(profile.pid(), pid);
+    openssh_list(&connect(&profile.socket), &first);
+
+    // A desktop with an existing Pageant still allows the OpenSSH restart.
+    let available = window().is_null();
+    profile.check("enable", true, available);
+    let next = profile.pid();
+    assert_ne!(next, pid);
+    openssh_list(&connect(&profile.socket), &second);
+    let enabled = fs::read_to_string(&path).unwrap();
+    assert!(enabled.contains(&second.url) && enabled.contains(&second.token));
+    fs::write(&path, enabled.replace(&second.url, &first.url).replace(&second.token, &first.token)).unwrap();
+    profile.check("disable", false, false);
+    assert_ne!(profile.pid(), next);
+    openssh_list(&connect(&profile.socket), &first);
+    assert!(fs::read_to_string(&path).unwrap() == saved);
+
+    // A failed disable must not start the enabled connection left on disk.
+    fs::write(&path, &enabled).unwrap();
+    let held = File::options().read(true).share_mode(1).open(&path).unwrap();
+    assert!(profile.pageant("disable", false).contains("could not replace"));
+    drop(held);
+    assert!(fs::read_to_string(&path).unwrap() == enabled);
+    assert!(instance::running(&profile.dir).unwrap().is_none());
+}
+
+#[test]
+fn dv_pageant_without_saved_connection() {
+    let _guard = DESKTOP.lock().unwrap_or_else(|e| e.into_inner());
+    let profile = Profile::isolated();
+    profile.start(&Server::new());
+    let path = profile.dir.join("config.yaml");
+    fs::remove_file(&path).unwrap();
+    assert!(profile.pageant("enable", true).contains("preference will apply on startup"));
+    let settings = config::parse_settings(&fs::read(&path).unwrap()).unwrap();
+    assert!(settings.pageant_enabled && settings.connection.is_none());
+    assert_eq!(instance::running(&profile.dir).unwrap().as_deref(), Some(""));
 }
 
 #[test]

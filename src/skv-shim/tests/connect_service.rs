@@ -276,6 +276,25 @@ fn integration_t006_managed_start_restart_and_persistence() {
 }
 
 #[test]
+fn dv_connect_with_changed_or_missing_settings() {
+    let profile = Profile::new();
+    let old = Server::new(1);
+    let target = Server::new(2);
+    let pid = profile.activate(&old);
+    let path = profile.generated();
+    let saved = fs::read_to_string(&path).unwrap();
+    let edited = saved.replace(&old.url, &target.url).replace(&old.key, &target.key);
+    fs::write(&path, &edited).unwrap();
+    // The requested connection is already on disk, but the live Agent is stale.
+    let replacement = profile.activate(&target);
+    assert_ne!(replacement, pid);
+    assert!(fs::read_to_string(&path).unwrap() == edited);
+    fs::remove_file(&path).unwrap();
+    assert_ne!(profile.activate(&old), replacement);
+    assert!(fs::read_to_string(&path).unwrap() == saved);
+}
+
+#[test]
 fn integration_t007_rejection_outage_rollback_and_retry() {
     let profile = Profile::new();
     let good = Server::new(1);
@@ -311,7 +330,9 @@ fn integration_t007_rejection_outage_rollback_and_retry() {
     assert_eq!(profile.pid(), pid);
 
     // Even after a request failure the running service must ignore manual edits.
-    fs::write(profile.generated(), saved.replace(&good.url, &other.url)).unwrap();
+    let disk = Server::new(3);
+    let edited = saved.replace(&good.url, &disk.url).replace(&good.key, &disk.key);
+    fs::write(profile.generated(), &edited).unwrap();
     let failed = request(&profile.socket);
     good.reply(401);
     assert_eq!(failed.join().unwrap().unwrap(), FAILURE);
@@ -321,17 +342,23 @@ fn integration_t007_rejection_outage_rollback_and_retry() {
     thread::sleep(Duration::from_millis(2200));
     profile.list(&good);
     other.idle();
-    // The running Agent cannot be recovered from this manually edited file.
-    // Even with valid new credentials the previous instance must be preserved.
-    let edited = fs::read(profile.generated()).unwrap();
+    // A failed preflight must leave both the live and saved connections alone.
+    let attempt = profile.connect(&other);
+    other.reply(403);
+    attempt.finish(false);
+    assert_eq!(pid, profile.pid());
+    assert!(fs::read_to_string(profile.generated()).unwrap() == edited);
+    profile.list(&good);
+    disk.idle();
+
+    // After replacement, recovery must use the saved connection, not the old PID's fingerprint.
     let attempt = profile.connect(&other);
     other.reply(200);
-    assert!(attempt.finish(false).contains("differs"));
-    assert_eq!(pid, profile.pid());
-    assert!(fs::read(profile.generated()).unwrap() == edited);
-    profile.list(&good);
-    other.idle();
-    fs::write(profile.generated(), &saved).unwrap();
+    other.reply(401);
+    assert!(attempt.finish(false).contains("could not list keys"));
+    assert!(fs::read_to_string(profile.generated()).unwrap() == edited);
+    profile.list(&disk);
+    let pid = profile.activate(&good);
 
     let attempt = profile.connect(&other);
     let mut probe = other.receive();

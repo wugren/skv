@@ -44,27 +44,39 @@ pub(crate) async fn command(action: Action) -> Result<(), String> {
         None => Ok(()),
     };
 
-    let Some(current) = instance::ready_or_save(&dir, save)? else {
+    let pending = || {
         print_preference(desired);
         println!("Background Agent not ready; preference will apply on startup");
-        return Ok(());
+        Ok(())
+    };
+    let Some(current) = instance::ready_or_save(&dir, save)? else {
+        return pending();
     };
 
     let live = if action != Action::Status && (saved != desired || current.pageant != Some(desired)) {
+        let connection = settings.connection.as_ref().map(connect::fingerprint)
+            .transpose()?.unwrap_or_default();
         let restart = connect::Restart {
             dir: &dir,
             current: Some(&current),
-            expected: &current.fingerprint,
+            original,
+            previous: &connection,
+            expected: &connection,
             remove_env: None,
         };
-        let rollback = || {
-            // An unsuccessful disable must never silently reopen Pageant.
-            if let Some(bytes) = updated.as_ref().filter(|_| desired) {
+        // After stopping for disable, neither a failed save nor a failed
+        // activation may relaunch an Agent with Pageant enabled.
+        let rollback = desired.then_some(|| {
+            if let Some(bytes) = updated.as_ref() {
                 connection::save(&dir, Some(bytes), original)?;
             }
             Ok(())
-        };
-        restart.run(save, rollback, std::future::ready(Ok(()))).await?.pageant
+        });
+        let started = restart.run(save, rollback, std::future::ready(Ok(()))).await?;
+        if started.fingerprint.is_empty() {
+            return pending();
+        }
+        started.pageant
     } else {
         current.pageant
     };
