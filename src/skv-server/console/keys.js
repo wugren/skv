@@ -155,13 +155,9 @@ const confirmPassphrase = () => field(t("密钥库解锁口令"),
 const privateAttrs = 'class="mono" autocomplete="off" spellcheck="false" autocapitalize="off" autocorrect="off"';
 const maxPrivateBytes = 16 * 1024;
 
-async function readPrivateKey(form) {
-  const text = form.get('private_key');
-  const file = form.get('file');
-  form.delete('private_key');
-  form.delete('file');
-  if (!!text === !!file.name) throw new Error(t("请粘贴私钥或选择私钥文件，二选一。"));
-  if (text.length > maxPrivateBytes || file.size > maxPrivateBytes) throw new Error(t("私钥不能超过 16 KiB。"));
+async function readPrivateKey(text, file) {
+  if (!!text === !!file?.name) throw new Error(t("请粘贴私钥或选择私钥文件，二选一。"));
+  if (text.length > maxPrivateBytes || file?.size > maxPrivateBytes) throw new Error(t("私钥不能超过 16 KiB。"));
   if (text) return new TextEncoder().encode(text);
   if (!file.size) throw new Error(t("私钥文件不能为空。"));
   try {
@@ -171,30 +167,123 @@ async function readPrivateKey(form) {
   }
 }
 
+// Only inspect the OpenSSH cipher field here. Wasm validates the full encrypted record.
+function encryptedPrivateKey(bytes) {
+  const prefix = new TextDecoder().decode(bytes.subarray(0, 128));
+  const match = /^-----BEGIN OPENSSH PRIVATE KEY-----\r?\n([A-Za-z0-9+/\r\n]+)/.exec(prefix);
+  if (!match) return false;
+  const encoded = match[1].replace(/\s/g, '').slice(0, 32);
+  if (encoded.length !== 32) return false;
+  const header = atob(encoded);
+  return header.startsWith('openssh-key-v1\0') && !header.startsWith('\0\0\0\x04none', 15);
+}
+
+function watchImportSource(modal) {
+  const form = modal.querySelector('form');
+  const {private_key: text, file, key_password: password} = form.elements;
+  const submit = form.querySelector('[type=submit]');
+  const error = form.querySelector('[role=alert]');
+  let pending;
+  function prompt(show) {
+    password.value = '';
+    password.disabled = !show;
+    password.required = show;
+    password.closest('label').hidden = !show;
+  }
+  async function inspect() {
+    pending?.abort();
+    pending = new AbortController();
+    const {signal} = pending;
+    prompt(false);
+    error.textContent = '';
+    submit.disabled = true;
+    let bytes;
+    try {
+      const source = file.files[0];
+      if (!!text.value === !!source) return;
+      bytes = await readPrivateKey(text.value, source);
+      if (signal.aborted || !modal.open || !encryptedPrivateKey(bytes)) return;
+      await decryptPrivateKey(bytes, null, modal, signal);
+      if (!signal.aborted && modal.open) prompt(true);
+    } catch (e) {
+      if (!signal.aborted && modal.open) error.textContent = e.message;
+    } finally {
+      bytes?.fill(0);
+      if (!signal.aborted) submit.disabled = !!error.textContent;
+    }
+  }
+  text.oninput = file.onchange = inspect;
+  form.onreset = () => {
+    pending?.abort();
+    prompt(false);
+  };
+  prompt(false);
+}
+
+// A null password asks the same worker to validate the envelope without deriving a key.
+async function decryptPrivateKey(bytes, password, modal, signal) {
+  const worker = new Worker(new URL('./key-decrypt.js', import.meta.url), {type: 'module'});
+  const secret = password === null ? null : new TextEncoder().encode(password);
+  let cancel;
+  try {
+    const result = await new Promise(resolve => {
+      cancel = () => resolve(null);
+      signal?.addEventListener('abort', cancel, {once: true});
+      modal.addEventListener('close', cancel, {once: true});
+      worker.onmessage = event => resolve(event.data);
+      worker.onerror = worker.onmessageerror = () => resolve('unavailable');
+      worker.postMessage({bytes, password: secret});
+    });
+    if (result === 'unavailable') throw new Error(t("无法加载解密组件，请刷新页面后重试。"));
+    if (result === 'unsupported') throw new Error(t("仅支持 AES-256-CTR 加密且 bcrypt 不超过 256 轮的 OpenSSH 私钥。"));
+    if (password === null && result === true) return;
+    if (!(result instanceof Uint8Array)) throw new Error(t("私钥解密失败，请重新选择或粘贴私钥并检查解密密码。"));
+    return result;
+  } finally {
+    secret?.fill(0);
+    signal?.removeEventListener('abort', cancel);
+    modal.removeEventListener('close', cancel);
+    worker.terminate();
+  }
+}
+
 function importKey(reload) {
-  dialog(t("导入密钥"), `
-    <p>${t("请选择一把未加密的 OpenSSH 私钥（最多 16 KiB）。支持 Ed25519、ECDSA P-256 和 RSA（2048、3072 或 4096 位）。已存在或已吊销的密钥无法导入。")}</p>
+  const modal = dialog(t("导入密钥"), `
+    <p>${t("请选择一把 OpenSSH 私钥（最多 16 KiB）。支持 Ed25519、ECDSA P-256 和 RSA（2048、3072 或 4096 位）。已存在或已吊销的密钥无法导入。")}</p>
     ${field(t("粘贴私钥"), `<textarea ${privateAttrs} name="private_key" rows="4"></textarea>`)}
     ${field(t("或选择私钥文件"), '<input type="file" name="file">')}
+    ${field(t("私钥解密密码"), '<input type="password" name="key_password" autocomplete="off" spellcheck="false">')}
     ${metadataFields()}
     ${confirmPassphrase()}
     <p class="muted">${t("注释和用途将公开显示，留空则不设置。提交会清空表单，浏览器内存中的文本无法保证彻底擦除。")}</p>`, {
     transfer: 'key.import', submit: t("确认导入"),
     async onSubmit(form, modal) {
       const body = metadata(form);
-      const bytes = await readPrivateKey(form);
+      const reading = readPrivateKey(form.get('private_key'), form.get('file'));
+      form.delete('private_key');
+      form.delete('file');
+      const bytes = await reading;
+      let plain;
       let keyId;
       try {
         if (!modal.open || !modal.isConnected) return;
         if (!bytes.length || bytes.length > maxPrivateBytes) throw new Error(t("私钥须为 1 至 16384 字节。"));
+        const password = form.get('key_password');
+        form.delete('key_password');
+        if (encryptedPrivateKey(bytes)) {
+          if (!password) throw new Error(t("请输入私钥解密密码。"));
+          plain = await decryptPrivateKey(bytes, password, modal);
+          if (!modal.open || !modal.isConnected) return;
+        }
         body.passphrase = form.get('passphrase');
         form.delete('passphrase');
-        const result = await transferKey('key.import', body, modal, bytes);
+        const result = await transferKey('key.import', body, modal, plain ?? bytes);
         if (!modal.open || !modal.isConnected) return;
         if (!/^[0-9a-f]{32}$/.test(result?.key_id)) throw new Error(t("导入结果未知，请核对密钥列表和审计，切勿重复提交。"));
         keyId = result.key_id;
       } finally {
         bytes.fill(0);
+        plain?.fill(0);
         delete body.passphrase;
       }
       modal.close();
@@ -202,6 +291,7 @@ function importKey(reload) {
       publishKey(keyId, true);
     },
   });
+  watchImportSource(modal);
 }
 
 function grantRestriction(client, keyId) {

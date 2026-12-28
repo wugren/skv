@@ -1,5 +1,8 @@
 //! Pinned TLS 1.3 endpoint for the browser WebSocket adapter.
 
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+mod key_import;
+
 use std::io::{Read, Write};
 use std::sync::Arc;
 

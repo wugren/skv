@@ -206,8 +206,8 @@ async function adminLogin(baseUrl) {
   return { token: pair.session, publicKey };
 }
 
-export async function startVaultServer(vaultDirectory = 'data') {
-  if (!existsSync(serverBin)) fail(`server binary missing: ${serverBin}`);
+export async function startVaultServer(vaultDirectory = 'data', executable = serverBin) {
+  if (!existsSync(executable)) fail(`server binary missing: ${executable}`);
   tempDir ??= mkdtempSync(join(tmpdir(), 'skv-native-'));
   const port = await freePort();
   const baseUrl = `http://127.0.0.1:${port}`;
@@ -227,13 +227,14 @@ export async function startVaultServer(vaultDirectory = 'data') {
   ].join('\n');
   const serverConfigPath = join(tempDir, 'server.yaml');
   writeFileSync(serverConfigPath, serverConfig);
-  const server = spawnTracked(serverBin, ['--config', serverConfigPath], { cwd: tempDir });
+  const server = spawnTracked(executable, ['--config', serverConfigPath], { cwd: tempDir });
   await waitPort(port);
   const auth = await adminLogin(baseUrl);
   const wasm = readFileSync(new URL('../src/skv-server/console/wasm/tls_bg.wasm', import.meta.url));
   const url = `ws://127.0.0.1:${port}/api/admin/v1/secure-channel`;
   return {
     baseUrl,
+    directory: tempDir,
     options: { ...auth, wasm, url },
     output: server.output,
     async admin(path, method = 'GET', body) {

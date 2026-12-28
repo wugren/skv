@@ -14,6 +14,8 @@ wasm-bindgen = "=0.2.130"
 zeroize = "1"
 
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+pem-rfc7468 = { version = "1", features = ["alloc"] }
+ssh-key = { version = "0.7.1", default-features = false, features = ["ecdsa", "encryption"] }
 # ring draws randomness from Web Crypto. UnixTime must use the browser clock.
 ring = { version = "0.17.14", features = ["wasm32_unknown_unknown_js"] }
 rustls-pki-types = { version = "1.16", features = ["web"] }

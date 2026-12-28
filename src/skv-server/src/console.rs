@@ -60,6 +60,7 @@ pub(crate) fn register(
         ("/console/locales/ar.js", JS, include_bytes!("../console/locales/ar.js").as_slice()),
         ("/console/ui.js", JS, ui.as_bytes()),
         ("/console/keys.js", JS, include_bytes!("../console/keys.js").as_slice()),
+        ("/console/key-decrypt.js", JS, include_bytes!("../console/key-decrypt.js").as_slice()),
         ("/console/clients.js", JS, include_bytes!("../console/clients.js").as_slice()),
         ("/console/reports.js", JS, include_bytes!("../console/reports.js").as_slice()),
         ("/console/alarms.js", JS, include_bytes!("../console/alarms.js").as_slice()),
