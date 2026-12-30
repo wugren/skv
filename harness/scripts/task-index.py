@@ -302,13 +302,17 @@ def command_init(args: argparse.Namespace) -> int:
     if not MODULE_RE.fullmatch(version):
         fail(f"invalid version: {version}")
     path = index_path(root, version)
-    if path.exists():
+    initialized = path.exists()
+    if initialized:
         load_index(root, version)
-        print(f"task-index: already initialized: {path.relative_to(root)}")
-        return 0
-    path.parent.mkdir(parents=True, exist_ok=True)
-    write_index(path, {"schema_version": 1, "version": version, "tasks": []})
-    print(f"task-index: initialized {path.relative_to(root)}")
+    try:
+        (path.parent / "modules").mkdir(parents=True, exist_ok=True)
+        if not initialized:
+            write_index(path, {"schema_version": 1, "version": version, "tasks": []})
+    except OSError as error:
+        fail(f"cannot initialize local tasks for {version}: {error}")
+    status = "already initialized:" if initialized else "initialized"
+    print(f"task-index: {status} {path.relative_to(root)}")
     return 0
 
 
@@ -400,7 +404,7 @@ def main() -> int:
     next_name.add_argument("--json", action="store_true")
     next_name.set_defaults(func=command_next)
 
-    initialize = commands.add_parser("init")
+    initialize = commands.add_parser("init", help="ensure the local modules directory and unfinished-task index exist")
     initialize.add_argument("--version", required=True)
     initialize.set_defaults(func=command_init)
 

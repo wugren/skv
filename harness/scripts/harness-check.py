@@ -26,7 +26,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from task_manifest import TaskManifestError, parse_task_manifest, test_run_directory
+from task_manifest import TaskManifestError, parse_task_manifest, sibling_checker, test_run_directory
 from task_manifest import content_digest, invalidate_validation_content, read_json, validation_content
 from task_manifest import confirmed_proposal, proposal_test_design, validate_proposal_cases, missing_testplan_exception
 
@@ -52,7 +52,7 @@ def fail(message: str) -> None:
     raise SystemExit(1)
 
 
-def parse_task(path: Path) -> dict[str, object]:
+def parse_task(path: Path, *, allow_pending_proposal: bool = False) -> dict[str, object]:
     try:
         task = parse_task_manifest(path)
     except TaskManifestError as error:
@@ -71,7 +71,7 @@ def parse_task(path: Path) -> dict[str, object]:
                 f"{path} unsupported change fields: "
                 + ", ".join(sorted(unknown_change))
             )
-    validate_task(task, path)
+    validate_task(task, path, allow_pending_proposal=allow_pending_proposal)
     return task
 
 
@@ -87,9 +87,10 @@ def safe_repo_path(root: Path, value: str, label: str) -> Path:
     return resolved
 
 
-def validate_task(task: dict[str, object], path: Path) -> None:
+def validate_task(task: dict[str, object], path: Path, *, allow_pending_proposal: bool = False) -> None:
     tier = task.get("workflow_tier", "high-risk")
-    if tier != "high-risk":
+    pending = allow_pending_proposal and tier == "pending" and task.get("stage") == "proposal"
+    if tier != "high-risk" and not pending:
         fail(
             f"{path} workflow_tier must be confirmed high-risk for this lifecycle "
             "entrypoint; every tier uses the common proposal packet, while lower "
@@ -152,35 +153,6 @@ def task_packet(root: Path, task: dict[str, object]) -> Path:
     return root / ".harness" / "tasks" / str(task["version"]) / "modules" / str(task["packet_module"]) / str(task["task_name"])
 
 
-def risk_profile_triggers(path: Path) -> list[str]:
-    """Derive router trigger ids from the task's one risk profile."""
-    mapping = {
-        "contract": "contract-protocol",
-        "data": "data-schema",
-        "security": "security",
-        "runtime": "runtime-integration",
-        "build": "build-config-deployment",
-        "ui": "ui-workflow",
-        "harness": "harness-process",
-    }
-    if not path.is_file():
-        return []
-    active: list[str] = []
-    in_risks = False
-    category: str | None = None
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        indent = len(raw) - len(raw.lstrip())
-        stripped = raw.strip()
-        if indent == 0:
-            in_risks = stripped == "risks:"
-            category = None
-        elif in_risks and indent == 2 and stripped.endswith(":"):
-            category = stripped[:-1]
-        elif in_risks and category in mapping and indent == 4 and stripped == "applies: true":
-            active.append(mapping[category])
-    return active
-
-
 def artifact_path(root: Path, manifest: Path, task: dict[str, object], field: str, *, required: bool = False) -> Path | None:
     value = task.get(field)
     if value in {None, ""}:
@@ -210,6 +182,8 @@ def hybrid_baseline_relative(task: dict[str, object]) -> str:
 
 
 def owns_test_code(task: dict[str, object]) -> bool:
+    if task.get("workflow_tier") == "standard":
+        return bool(task.get("test_only"))
     return task["stage"] == ("implementation" if task.get("test_only") else "testing")
 
 
@@ -296,6 +270,17 @@ def run_standard_checks(
     try:
         proposal = confirmed_proposal(manifest, task)
         validate_proposal_cases(proposal, {change.get("id") for change in task["changes"]})
+        if task.get("test_only"):
+            scope = sibling_checker("stage-scope-check")
+            for change in task["changes"]:
+                paths = change.get("scope_paths")
+                if not isinstance(paths, list) or not any(
+                    scope.is_test_artifact(path.replace("\\", "/"))
+                    or (path.endswith(".rs") and safe_repo_path(root, path, "Rust source").is_file()
+                        and scope.cfg_test_item_spans((root / path).read_text(encoding="utf-8")))
+                    for path in paths
+                ):
+                    fail(f"test_only requires test files in scope_paths for {change['id']}")
     except (TaskManifestError, OSError) as error:
         fail(str(error))
     baseline, baseline_path, changed = standard_evidence_paths(root, task)
@@ -307,6 +292,8 @@ def run_standard_checks(
         else:
             commands = [[sys.executable, snapshot, "capture", *bound,
                          "--task-id", f"{task['version']}/{task['task_name']}-delivery"]]
+            for path in baseline_copy_paths(root, task):
+                commands[0] += ["--copy-path", path]
     else:
         if not baseline_path.is_file():
             fail("completion requires the standard task-start baseline; run --profile pre-edit before project edits")
@@ -318,6 +305,8 @@ def run_standard_checks(
         ]
         if args.profile == "review":
             commands[-1].append("--review")
+            if args.run_tests is not None:
+                commands[-1] += ["--run-tests", *args.run_tests]
     # These depend on the live working tree/report; never cache their success.
     # Completion review depends on successful baseline comparison, so fail fast.
     for command in commands:
@@ -882,10 +871,6 @@ def build_commands(root: Path, manifest: Path, task: dict[str, object], profile:
             "--packet", packet_rel,
             "--module", str(task["packet_module"]),
         ]
-        profile = artifact_path(root, manifest, task, "risk_profile")
-        triggers = sorted(risk_profile_triggers(profile)) if profile is not None else []
-        for trigger in triggers:
-            context += ["--trigger", trigger]
         for changed_path in context_changed_paths(task):
             context += ["--changed-path", changed_path]
             context += ["--scope-path", changed_path]
@@ -952,7 +937,10 @@ def main() -> int:
     parser.add_argument("--profile", required=True, choices=sorted(PROFILES))
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--timings-json", help="optional timing report path relative to --root")
+    parser.add_argument("--run-tests", nargs=argparse.REMAINDER, help="standard test_only review: native test command and arguments")
     args = parser.parse_args()
+    if args.run_tests is not None and args.profile != "review":
+        parser.error("--run-tests applies only to standard test_only review")
     if args.profile == "scaffold" and args.task:
         parser.error("--profile scaffold audits the repository and does not accept --task")
     if args.profile != "scaffold" and not args.task:
@@ -1019,22 +1007,27 @@ def run_checks(args: argparse.Namespace, timings: list[dict[str, object]]) -> in
     expected = (task_packet(root, task) / "task.yaml").resolve()
     if manifest != expected:
         fail(f"task manifest path must match its identity: expected {expected}, got {manifest}")
-    if task.get("workflow_tier", "high-risk") not in {"standard", "high-risk"}:
+    if task.get("workflow_tier") not in {"standard", "high-risk"}:
         fail("workflow_tier must be confirmed standard or high-risk before task checks")
     if task.get("workflow_tier") == "standard":
         return run_standard_checks(args, root, manifest, task, timings)
     if args.profile == "review":
         fail("--profile review applies only to standard tasks")
     task = parse_task(manifest)
-    if args.profile == "completion" and task["stage"] in {"design", "implementation", "testing"}:
-        validate_scope_bindings(manifest, task)
-    if args.profile == "pre-edit" and task["stage"] == "implementation":
-        validate_scope_bindings(manifest, task)
-    if args.profile == "completion" and not args.dry_run:
-        prepare_stage_scope(root, manifest, task)
-    commands = build_commands(root, manifest, task, args.profile)
-    checker_versions: dict[Path, dict[str, str]] = {}
     with validation_content():
+        # Recheck at completion even when pre-edit captured a valid baseline.
+        try:
+            confirmed_proposal(manifest, task)
+        except (TaskManifestError, OSError) as error:
+            fail(str(error))
+        if args.profile == "completion" and task["stage"] in {"design", "implementation", "testing"}:
+            validate_scope_bindings(manifest, task)
+        if args.profile == "pre-edit" and task["stage"] == "implementation":
+            validate_scope_bindings(manifest, task)
+        if args.profile == "completion" and not args.dry_run:
+            prepare_stage_scope(root, manifest, task)
+        commands = build_commands(root, manifest, task, args.profile)
+        checker_versions: dict[Path, dict[str, str]] = {}
         failures = 0
         for command in commands:
             if failures and Path(command[1]).name.startswith("baseline-snapshot"):

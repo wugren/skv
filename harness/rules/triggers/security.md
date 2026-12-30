@@ -1,6 +1,6 @@
 # Security, Privacy, And Permission Trigger
 
-## Required Coverage
+## Required Coverage After High-Risk Confirmation
 - Proposal or design names the affected trust boundary, identities, allowed and denied cases, secret/token handling, privacy impact, and audit expectations.
 - Testing includes negative or abuse cases for authentication, authorization, tenant isolation, input validation, and denied access where applicable.
 

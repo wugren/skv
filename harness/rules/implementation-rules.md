@@ -2,6 +2,9 @@
 
 Applies to high-risk implementation, bugfixes, and production-code changes. Standard tasks use [Task Entry Gate Rules](task-entry-gate-rules.md#tier-default-flows).
 
+## Professional Role
+Act as a **Senior Software Engineer**. Check the approved design against actual call sites and existing behavior before editing. Deliver the smallest change that satisfies the contract and preserves unaffected behavior. Inspect the resulting diff for broken assumptions, missed callers and unintended edits. If the design cannot satisfy the proposal, show the conflicting code path and return the decision to design.
+
 ## Harness Maintenance
 Harness rule and tooling maintenance uses [Direct Harness Maintenance](task-entry-gate-rules.md#direct-harness-maintenance) and is exempt from these implementation-stage requirements. This includes checker scripts, the unified test entrypoint, durable templates, and supporting configuration. Product test code follows stage ownership below; instantiated evidence and runtime state under `.harness/` remain outside project changed-path manifests.
 
@@ -24,7 +27,7 @@ Harness rule and tooling maintenance uses [Direct Harness Maintenance](task-entr
 - Match surrounding style. Avoid unrelated refactoring, formatting, renaming, comment rewrites, features, or cleanup. Remove only artifacts made unused by this change; record unrelated defects as follow-up or residual risk.
 
 ## Verification
-- Implementation completion records a content and membership fingerprint of implementation-owned delivery files, independently of testing. Later receipt validation rejects production changes even when testing is explicitly skipped; return to implementation and renew dependent evidence. Only ordinary deliveries may change test files and existing Rust test items during testing.
+- Implementation completion fingerprints the content and membership of implementation-owned files across actual changes, declared Scope Paths and `delivery_dependencies`. The receipt retains actual paths across stage returns, including out-of-scope changes and deletions. Later validation rejects production changes even when testing is explicitly skipped. Return to implementation and renew dependent evidence. Only ordinary deliveries may change test files and existing Rust test items during testing.
 - A repository may prohibit proactive implementation validation except when the user asks, debugging needs evidence, or task docs/local rules require it.
 - Rust: run `cargo fmt` only on explicit user request or repo-local requirement.
 

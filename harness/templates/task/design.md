@@ -21,7 +21,7 @@ Risk profile: ./risk-profile.yaml
 <!-- If proposal.md already contains a design solution, follow harness/rules/design-doc-rules.md#proposal-design-handoff: reference it and record material review findings, corrections, and completed detail. -->
 
 ## Module Dependencies
-<!-- Record affected same-level units and their parent boundary. List comma-separated dependencies or none. Cross-parent collaboration is represented at the nearest common parent. Diagrams may supplement this checkable record. -->
+<!-- Record same-level dependencies per harness/rules/design-doc-rules.md#dependency-and-ownership-contracts. Cross-parent collaboration is represented at the nearest common parent. Diagrams may supplement this checkable record. -->
 | level | parent | node | depends_on |
 |-------|--------|------|------------|
 | submodule | example-module | ExampleFeature | ExampleStore |
@@ -73,7 +73,7 @@ class ExampleStore:
 | 1 | `src/example/example_store.py` | modify | none | CHG-example |
 
 ## Design Notes
-<!-- Record only decisions a future implementer/reviewer needs: rejected alternatives, new abstraction justification, rollout/rollback constraints, or large-module submodule decisions. May record verification strategy, observability, constraints, and necessary test interfaces. Concrete cases, validation IDs, assertions, and coverage decisions belong to proposal for user confirmation; testing owns plans and results. For test_only: true design the test file layout and dependencies. Implementation delivers the tests and fixtures. Use bullets, not mandatory filler tables. -->
+<!-- Record only decisions an implementer/reviewer needs per harness/rules/design-doc-rules.md#guardrails-and-completion. Use bullets, not mandatory filler tables. -->
 
 ## Risks and Rollback
 <!-- Material implementation, migration, compatibility, rollback, or operational risks only. -->

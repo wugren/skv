@@ -1,6 +1,6 @@
 # UI, Presentation, And Workflow Trigger
 
-## Required Coverage
+## Required Coverage After High-Risk Confirmation
 - Design identifies affected UI states, navigation, validation, localization, accessibility semantics, and frontend/backend data contracts.
 - Testing covers the changed user workflow, including relevant empty, loading, error, keyboard, and accessibility paths, or records a manual validation path.
 

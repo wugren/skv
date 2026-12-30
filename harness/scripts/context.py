@@ -23,8 +23,9 @@ HIGH_RISK_STAGES = {"proposal", "design", "implementation", "testing", "acceptan
 STAGES = HIGH_RISK_STAGES | {"general"}
 WORKFLOW_TIERS = {"standard", "high-risk"}
 ACTIVATIONS = {"always", "bootstrap", "stage", "trigger"}
-LIST_FIELDS = {"tiers", "stages", "triggers", "path_patterns"}
-SCALAR_FIELDS = {"activation", "file"}
+TRIGGER_FIELDS = ("triggers", "path_patterns", "path_tokens")
+LIST_FIELDS = {"tiers", "stages", *TRIGGER_FIELDS}
+SCALAR_FIELDS = {"activation", "file", "match_from"}
 
 
 def fail(message: str) -> None:
@@ -84,12 +85,19 @@ def parse_index(path: Path) -> list[dict[str, object]]:
     if not rules:
         fail(f"{path}: rules list must not be empty")
     validate_entries(path, rules)
+    # Share only the selectors. Each file owns its tier and stage limits.
+    by_id = {rule["id"]: rule for rule in rules}
+    for rule in rules:
+        if "match_from" in rule:
+            source = by_id[rule.pop("match_from")]
+            for field in TRIGGER_FIELDS:
+                rule[field] = source.get(field, [])
     return rules
 
 
 def validate_entries(path: Path, rules: list[dict[str, object]]) -> None:
-    ids = [str(rule.get("id", "")) for rule in rules]
-    if len(ids) != len(set(ids)):
+    by_id = {rule["id"]: rule for rule in rules}
+    if len(by_id) != len(rules):
         fail(f"{path}: duplicate rule ids")
     files: list[str] = []
     for rule in rules:
@@ -115,8 +123,14 @@ def validate_entries(path: Path, rules: list[dict[str, object]]) -> None:
             fail(f"{path}: rule {rule_id} has unsupported stages: {sorted(stages - STAGES)}")
         if activation == "stage" and not stages:
             fail(f"{path}: stage rule {rule_id} must declare stages")
-        if activation == "trigger" and not (rule.get("triggers") or rule.get("path_patterns")):
-            fail(f"{path}: trigger rule {rule_id} needs triggers or path_patterns")
+        if "match_from" in rule:
+            source = by_id.get(rule["match_from"])
+            if activation != "trigger" or any(field in rule for field in TRIGGER_FIELDS):
+                fail(f"{path}: only a trigger without its own selectors can use match_from ({rule_id})")
+            if not source or source.get("activation") != "trigger" or "match_from" in source:
+                fail(f"{path}: rule {rule_id} must reference a direct trigger via match_from")
+        elif activation == "trigger" and not any(rule.get(field) for field in TRIGGER_FIELDS):
+            fail(f"{path}: trigger rule {rule_id} needs triggers, path_patterns or path_tokens")
         relative = Path(str(rule["file"]))
         if relative.is_absolute() or ".." in relative.parts:
             fail(f"{path}: rule {rule_id} has unsafe file path {relative}")
@@ -138,6 +152,12 @@ def path_matches(pattern: str, changed_path: str) -> bool:
     if pattern.startswith("**/"):
         candidates.append(pattern[3:])
     return any(fnmatch.fnmatchcase(changed_path, candidate) for candidate in candidates)
+
+
+def path_tokens(path: str) -> set[str]:
+    # Split both apiClient and APIClient, then punctuation and path separators.
+    words = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", path)
+    return set(re.findall(r"[a-z0-9]+", words.lower()))
 
 
 def entry_matches(
@@ -169,11 +189,11 @@ def entry_matches(
         declared = normalized_triggers(list(rule.get("triggers", [])))
         for trigger in sorted(triggers & declared):
             reasons.append(f"trigger:{trigger}")
+        tokens = set(rule.get("path_tokens", []))
         for changed_path in changed_paths:
-            for pattern in rule.get("path_patterns", []):
-                if path_matches(str(pattern), changed_path):
-                    reasons.append(f"path:{changed_path}")
-                    break
+            if (any(path_matches(pattern, changed_path) for pattern in rule.get("path_patterns", []))
+                    or (tokens and tokens & path_tokens(changed_path))):
+                reasons.append(f"path:{changed_path}")
     return bool(reasons), reasons
 
 
@@ -218,6 +238,7 @@ def add_packet_documents(
     packet: str | None,
     *,
     stage: str,
+    acceptance_parent: bool = False,
 ) -> None:
     if not packet:
         return
@@ -225,11 +246,11 @@ def add_packet_documents(
     if not packet_path.is_dir():
         fail(f"task packet directory does not exist: {packet}")
     names: list[str] = ["proposal.md", "risk-profile.yaml"]
-    if stage in {"design", "implementation", "testing", "acceptance"}:
+    if stage in {"design", "implementation", "testing"} or acceptance_parent:
         names.append("design.md")
-    if stage in {"testing", "acceptance"}:
+    if stage == "testing" or acceptance_parent:
         names.extend(["testing.md", "testplan.yaml"])
-    if stage == "acceptance":
+    if acceptance_parent:
         names.append("acceptance-report.md")
     for name in names:
         relative = (Path(packet) / name).as_posix()
@@ -375,9 +396,20 @@ def route_context(
     architecture_docs: list[str],
     scope_paths: list[str] | None = None,
     evidence_paths: list[str] | None = None,
+    acceptance_parent: bool = False,
 ) -> list[dict[str, object]]:
     if workflow_tier == "high-risk" and stage == "general":
         fail("--workflow-tier high-risk requires a responsibility stage, not general")
+    acceptance = workflow_tier == "high-risk" and stage == "acceptance"
+    if acceptance_parent and not acceptance:
+        fail("--acceptance-parent requires high-risk acceptance")
+    reviewer = acceptance and not acceptance_parent
+    if workflow_tier == "high-risk" and packet:
+        profile = safe_relative(root, (Path(packet) / "risk-profile.yaml").as_posix(), description="task risk profile")
+        if profile.is_file():
+            from task_manifest import sibling_checker
+
+            triggers = triggers.union(sibling_checker("risk-profile-check").applicable_triggers(profile))
     results: dict[str, dict[str, object]] = {}
     # Preserve policy precedence in router output: every matching project-added
     # custom rule is emitted before every generated Harness rule.
@@ -405,8 +437,12 @@ def route_context(
             root,
             packet,
             stage=stage,
+            acceptance_parent=acceptance_parent,
         )
     for relative in expand_scope_files(root, scope_paths or []):
+        # Explicit scope roots can include runtime state, even an entire packet.
+        if reviewer and Path(relative).is_relative_to(".harness"):
+            continue
         add_result(
             results,
             root,
@@ -414,7 +450,8 @@ def route_context(
             source="task-source",
             reasons=["task-scope"],
         )
-    for relative in evidence_paths or []:
+    # Reviewers inspect supporting evidence only after tracing the delivery.
+    for relative in (() if reviewer else evidence_paths or []):
         add_result(
             results,
             root,
@@ -478,6 +515,8 @@ def route_main() -> int:
     parser.add_argument("--root", default=".")
     parser.add_argument("--workflow-tier", choices=sorted(WORKFLOW_TIERS))
     parser.add_argument("--stage", choices=sorted(STAGES))
+    parser.add_argument("--acceptance-parent", action="store_true",
+                        help="include design, tests, evidence and report for parent integration only")
     parser.add_argument("--packet", help="repo-relative active task packet directory")
     parser.add_argument("--module", help="project module name for docs/modules/<module>.md")
     parser.add_argument("--architecture-doc", action="append", default=[])
@@ -512,6 +551,7 @@ def route_main() -> int:
         custom_rules,
         workflow_tier=args.workflow_tier,
         stage=args.stage,
+        acceptance_parent=args.acceptance_parent,
         triggers=normalized_triggers(args.trigger),
         changed_paths=changed_paths,
         include_bootstrap=args.include_bootstrap,

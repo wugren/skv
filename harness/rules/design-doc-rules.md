@@ -2,6 +2,9 @@
 
 High-risk design lives in packet `design.md` with optional linked `design/` sources. Standard resolves implementation details in its lightweight flow. Optimize for implementation correctness; diagrams, prose polish, length, and per-level splitting are not completion requirements.
 
+## Professional Role
+Act as a **Senior System Architect**. Translate confirmed behavior into the simplest design another engineer can implement. Trace a normal path and relevant failures across component boundaries to check who owns state, which callers must adapt and what must remain true. Resolve technical tradeoffs in the design. Flag any choice that would change the agreed outcome or test expectations for proposal review.
+
 ## Proposal Applicability
 In every tier, discuss requirement-derived outcomes, business/system boundaries, approaches, and material tradeoffs. Inspect existing sources for feasibility/compatibility when useful, recording consequences rather than internal inventories. Label candidate approaches tentative unless explicitly required. Detailed decomposition, signatures, consumers, migration closure, and execution evidence remain downstream. Proposal owns cases/confirmation under [Test Design Rules](test-design-rules.md).
 
@@ -9,7 +12,7 @@ In every tier, discuss requirement-derived outcomes, business/system boundaries,
 Review and complete any proposal solution against requirements, current code, consumers, dependencies, interfaces, ownership, and failure behavior. Retain sound decisions, correct defects, and fill missing detail; do not recreate valid work for presentation. Record material findings/corrections and reasons in the governing design. With no solution, develop one from approved intent. Technical refinements within that intent do not alone require reconfirmation; changed requirements/test design do.
 
 ## Required Metadata
-Use `task_manifest: task.yaml` and `status`; do not duplicate identity. Reference `Risk profile: ./risk-profile.yaml` and complete applicable `required_checks` there, not a copied Trigger Matrix.
+Use `task_manifest: task.yaml` and `status`; do not duplicate identity. Reference `Risk profile: ./risk-profile.yaml` and bind design evidence paths there. Preserve the proposal [Mandatory Risk Checks](schema-validation-rules.md#mandatory-risk-checks).
 
 ## Required Content
 - Smallest sufficient scope/approach and top-down decomposition through affected modules, submodules, and file-level modules.
@@ -25,6 +28,7 @@ Split only for complexity/context benefit. Link governing fragments via Markdown
 ## Dependency and Ownership Contracts
 - Establish parent responsibilities before child decisions. Split by business responsibility first; shared logic needs ≥2 visible consumers and one named responsibility. Avoid grab-bag `common`/`utils` modules. Technical submodules need clear boundaries; otherwise retain them in the business owner and explain why.
 - Record same-level dependencies; represent cross-parent collaboration at the nearest common parent. Graphs must be acyclic, direction business → shared/technical; shared/technical never depend on business, and nothing depends on assembly.
+- Different executable modules calling each other through RPC interfaces also count as dependencies: record those RPC call edges in `## Module Dependencies` and keep them acyclic; mutually calling executable modules must not form an RPC call cycle.
 - Every affected persistent datum/shared state has exactly one owning submodule; consumers use its interface.
 - A file-level module is one source file. Name concrete consumers and compatibility consequences; breaking/migration interfaces list callers and migration paths. Primary unowned global functions require a custom-rule/language exception in Design Notes.
 - For a new feature in a large module (≥3 distinct visible responsibilities), consider whether it needs its own owner. Keep it local unless a real boundary justifies a split. Describe existing levels without creating layers to fill a template.
@@ -41,4 +45,4 @@ Breaking/migration-required APIs, crate-root export changes, or build-surface ch
 - Design may record verification strategy/environment/testability interfaces. Concrete cases/IDs/assertions/coverage decisions remain proposal-owned; testing owns execution plans and results. For [Test-Only Delivery](test-design-rules.md#test-only-delivery), describe test files and dependencies here, then implement tests and fixtures in implementation. Otherwise testing owns tests and fixtures. New obligations that change confirmed design require proposal reconfirmation.
 - Scope Paths are planned-impact metadata, may be broad/refined, and never restrict access. Design and later receipts bind them under [Receipt Binding](schema-validation-rules.md#receipt-binding).
 - Sync `docs/modules/<module>.md` when durable boundaries change; update `docs/architecture/` only when project rules require it. Task-local decomposition never substitutes for a sibling packet for new work.
-- Return artifacts/evidence to the parent for `task-transition.py advance` under [Task Execution Rules](task-execution-rules.md). Record downstream follow-up rather than silently editing another stage. Proposal ambiguity returns to proposal; stage checks approve design without another user approval.
+- Return artifacts/evidence to the parent for [stage advancement](task-execution-rules.md#execution). Record downstream follow-up rather than silently editing another stage. Proposal ambiguity returns to proposal; stage checks approve design without another user approval.

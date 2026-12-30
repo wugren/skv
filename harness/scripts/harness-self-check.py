@@ -29,6 +29,13 @@ REQUIRED_RULES = (
     "acceptance-review-rules.md",
     "quality-gate-rules.md",
     "task-execution-rules.md",
+    "triggers/contract-protocol-screening.md",
+    "triggers/data-schema-screening.md",
+    "triggers/security-screening.md",
+    "triggers/runtime-integration-screening.md",
+    "triggers/build-config-deployment-screening.md",
+    "triggers/ui-workflow-screening.md",
+    "triggers/harness-process-screening.md",
     "triggers/contract-protocol.md",
     "triggers/data-schema.md",
     "triggers/security.md",
@@ -57,6 +64,9 @@ REQUIRED_SCRIPTS = (
     "completion-report-check.py",
 )
 
+# Git does not preserve these directories when they are empty.
+OPTIONAL_DIRECTORIES = {"docs/modules", "harness/custom-rules"}
+
 OPTIONAL_PATHS = {
     "harness/scripts/quality-check.py",
     "harness/quality-gates.yaml",
@@ -65,6 +75,17 @@ OPTIONAL_PATHS = {
 
 REQUIRED_TASK_TEMPLATES = (
     "acceptance-return-task.md",
+)
+
+PACKET_TEMPLATES = (
+    "task.yaml",
+    "proposal.md",
+    "risk-profile.yaml",
+    "design.md",
+    "testing.md",
+    "testplan.yaml",
+    "acceptance-report.md",
+    "completion-report.md",
 )
 
 
@@ -148,14 +169,11 @@ def check_root(root: Path) -> None:
     require_path(root / "test-run.sh", directory=False)
     require_path(root / "docs", directory=True)
     require_path(root / "docs" / "architecture", directory=True)
-    require_path(root / "docs" / "modules", directory=True)
-    require_path(root / ".harness", directory=True)
-    require_path(root / ".harness" / "changes", directory=True)
-    require_path(root / ".harness" / "changes" / "_template.md", directory=False)
-    require_path(root / ".harness" / "tasks", directory=True)
+    for relative in OPTIONAL_DIRECTORIES:
+        if (root / relative).exists():
+            require_path(root / relative, directory=True)
     require_path(root / "harness", directory=True)
     require_path(root / "harness" / "rules", directory=True)
-    require_path(root / "harness" / "custom-rules", directory=True)
     require_path(root / "harness" / "scripts", directory=True)
     require_path(root / "harness" / "process_rules", directory=True)
     require_path(root / "harness" / "templates" / "evidence", directory=True)
@@ -170,20 +188,42 @@ def check_root(root: Path) -> None:
     if quality_script.exists() or quality_config.exists():
         require_path(quality_script, directory=False)
         require_path(quality_config, directory=False)
-    check_version_scaffold(root)
+    check_packet_templates(root)
+    check_local_indexes(root)
     check_generated_output_ignored(root)
     check_no_legacy_runtime_locations(root)
 
 
-def check_version_scaffold(root: Path) -> None:
-    versions_dir = root / ".harness" / "tasks"
-    version_dirs = [path for path in versions_dir.iterdir() if path.is_dir()]
-    if not version_dirs:
-        fail(".harness/tasks must contain at least one version directory")
-    for version_dir in version_dirs:
-        tasks_index = root / ".harness" / "tasks" / version_dir.name / "tasks.json"
-        require_path(tasks_index, directory=False)
-        task_index = root / "harness" / "scripts" / "task-index.py"
+def check_packet_templates(root: Path) -> None:
+    templates = root / "harness" / "templates" / "task"
+    for name in PACKET_TEMPLATES:
+        require_path(templates / name, directory=False)
+    task_template = templates / "task.yaml"
+    profile_template = templates / "risk-profile.yaml"
+    require_contains(task_template, ("workflow_tier: pending", "risk_profile: risk-profile.yaml"))
+    if re.search(r"(?m)^\s+triggers:\s*", read_text(task_template)):
+        fail(f"{task_template} duplicates task risk triggers; use only risk-profile.yaml")
+    profile = read_text(profile_template)
+    for category in ("contract", "data", "security", "runtime", "build", "ui", "harness"):
+        if len(re.findall(rf"(?m)^  {category}:\s*$", profile)) != 1:
+            fail(f"{profile_template} must contain exactly one {category} risk category")
+
+
+def check_local_indexes(root: Path) -> None:
+    """A clone has no local state. Validate every version once present."""
+    local = root / ".harness"
+    if not local.exists():
+        return
+    require_path(local, directory=True)
+    versions_dir = local / "tasks"
+    if not versions_dir.exists():
+        return
+    require_path(versions_dir, directory=True)
+    task_index = root / "harness" / "scripts" / "task-index.py"
+    for version_dir in versions_dir.iterdir():
+        if not version_dir.is_dir():
+            continue
+        require_path(version_dir / "tasks.json", directory=False)
         completed = subprocess.run(
             [sys.executable, str(task_index), "--root", str(root), "validate", "--version", version_dir.name],
             text=True,
@@ -192,20 +232,6 @@ def check_version_scaffold(root: Path) -> None:
         if completed.returncode != 0:
             detail = completed.stderr.strip() or completed.stdout.strip() or "unknown error"
             fail(f"unfinished-task index validation failed: {detail}")
-        task_template = version_dir / "modules" / "_template" / "task.yaml"
-        profile_template = version_dir / "modules" / "_template" / "risk-profile.yaml"
-        require_path(task_template, directory=False)
-        require_path(profile_template, directory=False)
-        require_contains(
-            task_template,
-            ("workflow_tier: pending", "risk_profile: risk-profile.yaml"),
-        )
-        if re.search(r"(?m)^\s+triggers:\s*", read_text(task_template)):
-            fail(f"{task_template} duplicates task risk triggers; use only risk-profile.yaml")
-        profile = read_text(profile_template)
-        for category in ("contract", "data", "security", "runtime", "build", "ui", "harness"):
-            if len(re.findall(rf"(?m)^  {category}:\s*$", profile)) != 1:
-                fail(f"{profile_template} must contain exactly one {category} risk category")
 
 
 def check_generated_output_ignored(root: Path) -> None:
@@ -360,12 +386,11 @@ def check_agents_references(root: Path) -> None:
             "harness/scripts/context.py",
             "Harness rules never restrict reading or writing project files",
             "recommended starting context",
-            "## Harness Step Agent Mapping",
             "## Rule Ownership",
             "harness/scripts/harness-check.py",
             "standard",
             "high-risk",
-            ".harness/changes/<change>.md",
+            "completion-report.md",
         ),
     )
 
@@ -390,7 +415,7 @@ def check_markdown_path_references(root: Path) -> None:
                     continue
                 relative = raw.replace("\\", "/").partition("#")[0]
                 candidate = root / relative
-                if relative in OPTIONAL_PATHS:
+                if relative in OPTIONAL_PATHS or relative.rstrip("/") in OPTIONAL_DIRECTORIES:
                     continue
                 if relative == "harness/custom-rules/index.yaml" and not custom_rules_exist:
                     continue

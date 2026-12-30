@@ -14,7 +14,10 @@ import re
 import sys
 from pathlib import Path
 
-from task_manifest import cached_parse, read_only_validation, read_text as shared_read_text
+from task_manifest import (
+    TaskManifestError, cached_parse, markdown_prose, proposal_test_design,
+    read_only_validation, read_text as shared_read_text, validate_proposal_cases,
+)
 
 
 RISK_KEYS = ("contract", "data", "security", "runtime", "build", "ui", "harness")
@@ -102,6 +105,8 @@ def parse_profile(path: Path) -> dict[str, object]:
             continue
         if section == "risks" and indent == 2 and stripped.endswith(":"):
             category = stripped[:-1]
+            if category in profile["risks"]:
+                fail(f"{path}:{line_number}: duplicate risk category {category}")
             profile["risks"][category] = {}
             list_field = None
             continue
@@ -125,6 +130,8 @@ def parse_profile(path: Path) -> dict[str, object]:
                 fail(f"{path}:{line_number}: invalid risk field")
             field, value = match.groups()
             row = profile["risks"][category]
+            if field in row:
+                fail(f"{path}:{line_number}: duplicate risk field {category}.{field}")
             if field == "applies":
                 if value not in {"true", "false"}:
                     fail(f"{path}:{line_number}: applies must be true or false")
@@ -202,6 +209,34 @@ def require_reference(path: Path, expected: str = "Risk profile: ./risk-profile.
         fail(f"{path} must reference the task-level profile with `{expected}`")
 
 
+@cached_parse
+def required_cases(profile_path: Path) -> dict[str, list[str]]:
+    """Resolve obligations against proposal case IDs, never infer a test from prose."""
+    risks = parse_profile(profile_path)["risks"]
+    required = {}
+    for key, row in risks.items():
+        checks = row.get("required_checks", [])
+        if not row.get("applies"):
+            if checks:
+                fail(f"non-applicable risk {key} must use required_checks: []")
+            continue
+        if not isinstance(checks, list) or not checks or any(placeholder(item) for item in checks):
+            fail(f"risk {key} needs non-empty required_checks with planned case IDs in the proposal")
+        required[key] = checks
+    if required:
+        try:
+            cases = proposal_test_design(profile_path.with_name("proposal.md"))
+        except (TaskManifestError, OSError) as error:
+            fail(str(error))
+        planned = {case["id"] for case in cases if case["status"] == "planned"}
+        for key, checks in required.items():
+            missing = set(checks) - planned
+            if not planned or missing:
+                fail(f"risk {key} requires planned proposal cases for required_checks "
+                     f"{sorted(missing or set(checks))}; return to proposal for user confirmation")
+    return required
+
+
 @read_only_validation
 def validate(profile_path: Path, task_path: Path, task: dict[str, object]) -> None:
     profile = parse_profile(profile_path)
@@ -234,20 +269,21 @@ def validate(profile_path: Path, task_path: Path, task: dict[str, object]) -> No
         if set(row) != {"applies", "evidence", "required_checks"}:
             fail(f"risk {key} must contain applies, evidence, and required_checks")
         evidence = values(row["evidence"])
-        checks = values(row["required_checks"])
         if not evidence or any(placeholder(item) for item in evidence):
             fail(f"risk {key} requires concrete evidence or a concrete non-applicability reason")
         if row["applies"]:
             if task["stage"] in POST_PROPOSAL_STAGES and not isinstance(row["evidence"], list):
                 fail(f"applicable risk {key} requires design-owned evidence path list before {task['stage']} completion")
-            if task["stage"] in POST_PROPOSAL_STAGES and (not checks or any(placeholder(item) for item in checks)):
-                fail(f"applicable risk {key} requires design-owned required_checks before {task['stage']} completion")
         else:
             if isinstance(row["evidence"], list):
                 fail(f"non-applicable risk {key} requires a prose evidence reason, not a path list")
-            if checks:
-                fail(f"non-applicable risk {key} must use required_checks: []")
 
+    if task["stage"] == "proposal":
+        try:
+            validate_proposal_cases(proposal, set(expected_changes))
+        except TaskManifestError as error:
+            fail(str(error))
+    required_cases(profile_path)
     require_reference(task_path.parent / str(task["proposal"]))
     if task["stage"] in POST_PROPOSAL_STAGES:
         require_reference(task_path.parent / str(task["design"]))
@@ -280,7 +316,7 @@ def main() -> int:
         task_path = root / task_path
     task_path = task_path.resolve()
     harness_check = load_harness_check()
-    task = harness_check.parse_task(task_path)
+    task = harness_check.parse_task(task_path, allow_pending_proposal=True)
     expected = (harness_check.task_packet(root, task) / "task.yaml").resolve()
     if task_path != expected:
         fail(f"task manifest path must match its identity: {expected}")
@@ -288,6 +324,19 @@ def main() -> int:
     if profile_value != "risk-profile.yaml":
         fail("task.yaml must declare risk_profile: risk-profile.yaml")
     profile_path = task_path.parent / str(profile_value)
+    if task["workflow_tier"] == "pending":
+        proposal = task_path.parent / "proposal.md"
+        if not proposal.is_file():
+            fail(f"missing draft proposal: {proposal}")
+        text = shared_read_text(proposal)
+        header = re.match(r"\A---\s*\n(.*?)\n---(?:\n|$)", text, re.S)
+        statuses = re.findall(r"(?m)^status:[ \t]*(\S+)[ \t]*$", header[1]) if header else []
+        if statuses != ["draft"]:
+            fail("pending risk checks require a draft proposal")
+        for label, expected_tier in (("Proposed", "high-risk"), ("Final", "pending")):
+            tiers = re.findall(rf"(?mi)^[ \t]*(?:-[ \t]*)?{label} tier:[ \t]*(\S+)[ \t]*$", markdown_prose(text))
+            if tiers != [expected_tier]:
+                fail(f"draft risk checks require {label} tier: {expected_tier}")
     if args.prepare:
         prepare(profile_path, task_path, task)
         print(f"risk-profile-check: refreshed source bindings in {profile_path}")
@@ -298,6 +347,9 @@ def main() -> int:
             print(trigger)
         return 0
     validate(profile_path, task_path, task)
+    if task["workflow_tier"] == "pending":
+        for risk, ids in required_cases(profile_path).items():
+            print(f"{risk}: {', '.join(ids)}")
     print("risk-profile-check: passed")
     return 0
 

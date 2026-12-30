@@ -13,6 +13,7 @@ import contextvars
 import copy
 import functools
 import hashlib
+import importlib.util
 import json
 import re
 import subprocess
@@ -20,8 +21,28 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 
+@functools.cache
+def sibling_checker(name: str):
+    """Load a bundled checker in either the source kit or a generated project."""
+    path = Path(__file__).with_name(f"{name}.py")
+    if not path.is_file():
+        path = path.with_name(f"{name}.template.py")
+    spec = importlib.util.spec_from_file_location(name.replace("-", "_"), path)
+    if not path.is_file() or spec is None or spec.loader is None:
+        raise TaskManifestError(f"missing required checker: {path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 class TaskManifestError(ValueError):
     pass
+
+
+def uses_temporary_diagnostics(value: str) -> bool:
+    """Recognize the reserved scratch directory in formal verification inputs."""
+    normalized = re.sub(r"[\\/]+", "/", value).casefold()
+    return bool(re.search(r"\.harness/diagnostics(?:/|$|[\s'\"])", normalized))
 
 
 TEST_CASE_TYPES = {"normal", "boundary", "negative", "error", "compatibility", "lifecycle", "cross-module"}
@@ -49,9 +70,16 @@ def confirmed_proposal(task_path: Path, task: dict[str, object]) -> Path:
     statuses = re.findall(r"(?m)^status:[ \t]*(\S+)[ \t]*$", frontmatter[1]) if frontmatter else []
     if statuses != ["approved"]:
         raise TaskManifestError(f"proposal must be approved before task execution: {proposal}")
-    tiers = re.findall(r"(?mi)^[ \t]*(?:-[ \t]*)?Final tier:[ \t]*(\S+)[ \t]*$", markdown_prose(text))
+    prose = markdown_prose(text)
+    tiers = re.findall(r"(?mi)^[ \t]*(?:-[ \t]*)?Final tier:[ \t]*(\S+)[ \t]*$", prose)
     if tiers != [tier]:
         raise TaskManifestError(f"proposal final tier does not match task.yaml: {proposal}")
+    for value in re.findall(r"(?mi)^[ \t]*Unresolved questions?[ \t]*:(.*)$", prose):
+        if value.strip().casefold().rstrip(".") not in {"none", "n/a", "0"}:
+            raise TaskManifestError(
+                f"proposal has an unresolved question in {proposal}. "
+                "Record the user's answer under 'Resolved question' before approval."
+            )
     return proposal
 
 

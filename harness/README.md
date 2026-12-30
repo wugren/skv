@@ -3,12 +3,14 @@
 从项目根目录运行以下命令。核心工具使用 Python 3.10+ 标准库；两个测试快捷入口另需 `uv`。当前任务版本为 `unreleased`，项目级模块为 `ssh-agent`。
 
 ```text
-python harness/setup-local.py
 python harness/scripts/harness-check.py --profile scaffold
+python harness/scripts/task-index.py init --version unreleased
 python harness/scripts/test-run.py all all --list
 ```
 
-初始化命令可重复运行，不覆盖已有任务、索引或本地模板。新版本可传 `--version <version>`，版本模板来自 `harness/templates/`。任务文件、基线与测试证据都在 Git 忽略的 `.harness/` 下。初始化和脚手架审计不要求 Git 仓库；正式任务若需捕获工作区基线，必须在项目自己的 Git 工作区中运行。
+新工作副本可以直接运行脚手架审计。首次为某个版本建任务前，运行 `task-index.py init` 初始化本地目录和索引。原有快捷命令 `python harness/setup-local.py` 默认初始化 `unreleased`，也支持 `--version <version>`。重复运行会验证已有索引，保留任务和历史证据。
+
+新任务按需从 [harness/templates/task/](templates/task/) 复制模板，填写实际版本、模块、任务名和范围。旧工作副本的本地模板不再参与初始化。任务文件、基线与测试证据都在 Git 忽略的 `.harness/` 下。捕获工作区基线需在项目自己的 Git 工作区中运行。
 
 ## 任务路由
 
@@ -23,11 +25,10 @@ python harness/scripts/task-index.py list --version unreleased --module ssh-agen
 
 通用规则和索引由技能维护。项目专属规则位于 `harness/custom-rules/`，必须在其 `index.yaml` 登记。路径命中只提示应读哪些规则，不自动升级任务。
 
-## 已确认任务的检查
+## 提案和交付检查
 
-- 标准任务在编辑前运行 `python harness/scripts/harness-check.py --task <任务包>/task.yaml --profile pre-edit`。完成针对性验证并更新变更记录后，用同一命令的 `--profile review` 生成交付指纹，再独立审查并将指纹写入 `completion-report.md`。交付内容变化后须重新验证和审查。
-- 高风险任务在每个阶段编辑前运行 `--profile pre-edit`，由工具生成阶段基线。阶段完成时通过 `task-transition.py` 生成变更清单和回执。
-- 两类报告都需逐项记录反例检查（`Counterexample`）和移除检查（`Removal Check`）。旧任务继续执行时，按[执行规则](rules/task-execution-rules.md)核对已有改动和证据，保留已关闭的历史报告。
+- 新标准任务的验证和审查都写入任务包内的 [completion-report.md](templates/task/completion-report.md)。命令顺序和旧版变更记录的兼容方式见[分档流程](rules/task-entry-gate-rules.md#tier-default-flows)。
+- 高风险提案在确认前按[提案交接规则](rules/proposal-doc-rules.md#high-risk-handoff)核对风险和用例。确认后的阶段检查、回执和验收见[执行规则](rules/task-execution-rules.md)。
 
 ## 当前验证范围
 

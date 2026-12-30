@@ -10,17 +10,18 @@ from __future__ import annotations
 
 import argparse
 import datetime
-import importlib.util
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+import uuid
 from pathlib import Path
 
 from task_manifest import (
     TaskManifestError,
+    concrete_review_evidence,
     content_digest,
     read_json,
     read_only_validation,
@@ -29,6 +30,7 @@ from task_manifest import (
     parse_task_manifest,
     test_run_directory,
     proposal_test_design,
+    sibling_checker,
     missing_testplan_exception,
 )
 
@@ -119,7 +121,15 @@ def validate_task(task_path: Path) -> dict[str, object]:
     return task
 
 
+def risk_obligations(task_path: Path) -> dict[str, list[str]]:
+    return sibling_checker("risk-profile-check").required_cases(
+        task_path.with_name("risk-profile.yaml"),
+    )
+
+
 def testing_required(task_path: Path, task: dict[str, object]) -> bool:
+    if risk_obligations(task_path):
+        return True
     try:
         return bool(proposal_test_design(task_path.parent / str(task.get("proposal") or "proposal.md")))
     except (TaskManifestError, OSError) as error:
@@ -139,6 +149,12 @@ def state_path(task_path: Path, task: dict[str, object]) -> Path:
     return task_path.parent / str(value)
 
 
+def checked_implementation_paths(value: object) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(path, str) and path for path in value):
+        fail("implementation receipt lacks valid implementation paths; return to implementation")
+    return value
+
+
 def load_state(task_path: Path, task: dict[str, object], *, required: bool) -> dict[str, object]:
     path = state_path(task_path, task)
     if not path.is_file():
@@ -149,14 +165,121 @@ def load_state(task_path: Path, task: dict[str, object], *, required: bool) -> d
         state = read_json(path)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as error:
         fail(f"invalid lifecycle state {path}: {error}")
-    if not isinstance(state, dict) or set(state) != STATE_FIELDS:
-        fail(f"{path} must contain exactly schema_version, task_manifest, and stages")
+    optional = {"review", "stage_owners", "prior_implementation_paths"}
+    if not isinstance(state, dict) or set(state) - optional != STATE_FIELDS:
+        fail(f"{path} requires schema_version, task_manifest, stages and supported optional fields")
+    if "prior_implementation_paths" in state:
+        checked_implementation_paths(state["prior_implementation_paths"])
     if state.get("schema_version") != 1 or state.get("task_manifest") != "task.yaml":
         fail(f"{path} has invalid schema_version or task_manifest binding")
     stages = state.get("stages")
     if not isinstance(stages, dict) or any(stage not in STAGES for stage in stages):
         fail(f"{path} stages must be an object containing only canonical stage names")
+    if "review" in state:
+        review = state["review"]
+        if (not isinstance(review, dict) or not isinstance(review.get("passes"), list)
+                or not all(isinstance(row, dict) for row in review["passes"])):
+            fail(f"{path} has invalid independent review state")
     return state
+
+
+def review_digest(data: object) -> str:
+    return sha256_bytes(json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8"))
+
+
+def retire_review(state: dict) -> None:
+    state.pop("review", None)
+    state.pop("stage_owners", None)  # Legacy assignment metadata.
+
+
+def review_submitted(passes: list[dict]) -> bool:
+    # A legacy primary alone still needs an independent review on resumption.
+    return bool(passes) and passes[-1].get("round") != "primary"
+
+
+def review_challenge(state: dict, task: dict, *, final: bool = False, submitting: bool = False) -> str:
+    """Bind the review to the current delivery and attempt."""
+    review = state.get("review", {})
+    prior = {name: row for name, row in state["stages"].items() if name != "acceptance"}
+    nonce = review.get("nonce")
+    if not isinstance(nonce, str) or not re.fullmatch(r"[0-9a-f]{32}", nonce):
+        fail("missing independent review session; run task-transition.py begin-review")
+    inputs = [task_binding(task), prior]
+    # Existing review bindings include the old exclusion list in their digest.
+    if "excluded" in review:
+        inputs.append(review["excluded"])
+    if review.get("inputs") != review_digest([*inputs, nonce]):
+        fail("independent review is stale for these stage receipts")
+    passes = review["passes"]
+    # Preserve existing two-round bindings and resume unfinished legacy sessions.
+    rounds = [row.get("round") for row in passes]
+    if rounds not in ([], [None], ["primary"], ["primary", "fresh"], ["primary", None]):
+        fail("unexpected extra or out-of-order independent review")
+    token = review["inputs"]
+    evidence = set()
+    for row in passes:
+        if row.get("challenge") != token:
+            fail("stale independent review challenge")
+        value = row.get("evidence")
+        normalized = concrete_review_evidence(value) if isinstance(value, str) else ""
+        if not normalized or (row.get("round") == "fresh" and normalized in evidence):
+            fail("independent review requires concrete evidence")
+        evidence.add(normalized)
+        if submitting and row is passes[-1] and row.get("result") == "block":
+            return "blocked"
+        if row.get("result") != "pass":
+            fail("blocking independent review; return to the owning stage")
+        token = review_digest(row)
+    if final and not review_submitted(passes):
+        fail("accepted delivery requires a passing independent review")
+    return token
+
+
+def begin_review(root: Path, task_path: Path, task: dict) -> tuple[str, str]:
+    if task["stage"] != "acceptance":
+        fail("begin-review requires the acceptance stage")
+    verify_receipts(root, task_path, task, STAGES[:-1])
+    state = load_state(task_path, task, required=True)
+    previous = state.get("review", {})
+    if previous.get("nonce"):
+        # Recovery after a lost handoff must never reset a block or discard a pass.
+        token = review_challenge(state, task)
+        label = "Review binding" if review_submitted(previous["passes"]) else "Review challenge"
+        return label, token
+    state.pop("stage_owners", None)
+    nonce = uuid.uuid4().hex
+    stages = state["stages"]
+    stages.pop("acceptance", None)
+    state["review"] = {
+        "nonce": nonce, "passes": [],
+        "inputs": review_digest([task_binding(task), stages, nonce]),
+    }
+    write_state(state_path(task_path, task), state)
+    return "Review challenge", state["review"]["inputs"]
+
+
+def submit_review(task_path: Path, task: dict, challenge: str,
+                  result: str, evidence: str) -> str:
+    if task["stage"] != "acceptance":
+        fail("review requires the acceptance stage")
+    state = load_state(task_path, task, required=True)
+    if review_challenge(state, task) != challenge:
+        fail("stale independent review challenge")
+    passes = state["review"]["passes"]
+    if review_submitted(passes):
+        fail("independent review already submitted")
+    passes.append({"challenge": challenge, "evidence": evidence, "result": result})
+    token = review_challenge(state, task, submitting=True)
+    write_state(state_path(task_path, task), state)
+    return token
+
+
+def verify_review(task_path: Path, task: dict, text: str) -> str:
+    state = load_state(task_path, task, required=True)
+    token = review_challenge(state, task, final=True)
+    if re.findall(r"(?m)^- Review binding:[ \t]*(.*)$", text) != [token]:
+        fail("accepted report needs the current independent Review binding")
+    return token
 
 
 def artifact_inputs(
@@ -208,17 +331,42 @@ def testing_exception(root: Path, task_path: Path, task: dict[str, object]) -> P
     plan = task_path.parent / str(task.get("testplan") or "testplan.yaml")
     if plan.exists():
         return None
+    if risk_obligations(task_path):
+        fail("required_checks cannot use a missing-plan exception; provide a runnable testplan.yaml")
     try:
         return missing_testplan_exception(root, task)
     except (TaskManifestError, OSError) as error:
         fail(str(error))
 
 
-def delivery_snapshot(root: Path, task: dict[str, object]) -> dict[str, str]:
+def implementation_paths(root: Path, task: dict[str, object], prior: list[str] | None = None) -> list[str]:
+    """Capture literal baseline output before later stages reuse the manifests."""
+    full = task.get("changed_paths_file")
+    if not full:
+        fail("implementation receipt requires changed_paths_file")
+    manifests = {full}
+    # In multi-target packets the top-level file can itself be a partition.
+    manifests.update(change["changed_paths_file"] for change in task["changes"]
+                     if change.get("changed_paths_file"))
+    changed = set(prior or [])
+    for value in manifests:
+        manifest = safe_repo_path(root, value, "changed_paths_file")
+        if not manifest.is_relative_to(root / ".harness/evidence") or manifest.suffix != ".paths":
+            fail(f"invalid implementation changed_paths_file: {value}")
+        try:
+            changed.update(path for path in shared_read_text(manifest).splitlines() if path)
+        except (OSError, UnicodeError) as error:
+            fail(f"cannot read implementation changed_paths_file {value}: {error}")
+    return sorted(changed)
+
+
+def delivery_snapshot(root: Path, task: dict[str, object], changed_paths: list[str] | None = None) -> dict[str, str]:
     """Bind task delivery/dependencies, including dirty and nested submodules."""
-    spec = importlib.util.spec_from_file_location("delivery_stage_scope", sibling_script("stage-scope-check"))
-    scope = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(scope)
+    scope = sibling_checker("stage-scope-check")
+    actual = set(implementation_paths(root, task) if changed_paths is None else changed_paths)
+    # Git reports a changed submodule as a single directory entry.
+    changed_dirs = tuple(name + "/" for name in actual
+                         if safe_repo_path(root, name, "implementation path").is_dir())
     paths = [path for change in task.get("changes", []) for path in change.get("scope_paths", [])]
     dependencies = task.get("delivery_dependencies", [])
     if not isinstance(dependencies, list) or not all(isinstance(path, str) and path for path in dependencies):
@@ -230,6 +378,8 @@ def delivery_snapshot(root: Path, task: dict[str, object]) -> dict[str, str]:
     snapshot: dict[str, str] = {}
 
     def relevant_submodule(name: str) -> bool:
+        if name in actual or name.startswith(changed_dirs) or any(path.startswith(name + "/") for path in actual):
+            return True
         if scope.in_scope_paths(name, paths):
             return True
         for path in paths:
@@ -281,11 +431,15 @@ def delivery_snapshot(root: Path, task: dict[str, object]) -> dict[str, str]:
         for directory, dirs, files in os.walk(root):
             dirs[:] = [name for name in dirs if name not in {".git", ".harness", ".venv", "__pycache__", "target"}]
             names.update((Path(directory) / name).relative_to(root).as_posix() for name in files)
+    # Keep exact paths separate from globs, including deletions and filenames
+    # containing pattern characters. A restored file must invalidate the receipt.
+    names.update(actual)
     for name in sorted(names):
-        if set(Path(name).parts) & {".git", ".harness", ".venv", "__pycache__", "target"}:
-            continue
-        if not scope.in_scope_paths(name, paths):
-            continue
+        if name not in actual:
+            if set(Path(name).parts) & {".git", ".harness", ".venv", "__pycache__", "target"}:
+                continue
+            if not name.startswith(changed_dirs) and not scope.in_scope_paths(name, paths):
+                continue
         # A test-only delivery binds its tests as well as scoped production inputs.
         delivered_test = task.get("test_only") and (scope.is_test_artifact(name) or scope.is_unified_test_entrypoint(name))
         if not delivered_test and not scope.allowed_for_stage(
@@ -405,6 +559,9 @@ def latest_test_artifact(
             fail(f"newer task test-run failed or had unstable inputs; rerun all: {later_path}")
     if not successful_test_run(artifact, scope, expected, change_ids):
         fail(f"latest task test-run did not succeed: {path}")
+    required = risk_obligations(task_path)
+    if required:
+        verify_risk_run(root, testplan, scope, change_ids, required, artifact["steps"])
     if documentation_updates is None:
         state = load_state(task_path, task, required=False)
         receipt = state["stages"].get("testing", {})
@@ -433,6 +590,33 @@ def latest_test_artifact(
     return path
 
 
+def verify_risk_run(
+    root: Path, plan: Path, scope: str, changes: set[str],
+    required: dict[str, list[str]], steps: list[dict[str, object]],
+) -> None:
+    """Trace required cases through enabled coverage to actual successful registrations."""
+    coverage = sibling_checker("testing-coverage-check")
+    coverage.check_proposal_test_bindings(plan.parent)
+    coverage.check_coverage(plan.parent, changes)
+    _, rows = coverage.coverage_rows(plan.parent)
+    cases = {row["id"]: row for row in rows}
+    runner = sibling_checker("test-run")
+    expected = runner.deduplicated_execution_plan(root, [scope], "all", {scope: plan})
+    # A single argv may implement several cases. Preserve every source in that command.
+    actual = [{"command": step["command"], "sources": step["sources"]} for step in steps]
+    if not expected or actual != expected or any(
+        step.get("timed_out") or step.get("cancelled") for step in steps
+    ):
+        fail("required_checks need the complete successful all run with matching commands and step sources")
+    executed = {(source["level"], source["step_id"]) for step in actual for source in step["sources"]
+                if source["kind"] == "task-testplan"}
+    for risk, ids in required.items():
+        for case_id in ids:
+            row = cases[case_id]
+            if row["status"] != "covered" or (row["level"], row.get("step_id")) not in executed:
+                fail(f"required_checks missing executed case {case_id} for {risk}")
+
+
 @read_only_validation
 def validate_test_inputs(
     root: Path, artifact: dict[str, object], *,
@@ -442,12 +626,7 @@ def validate_test_inputs(
     snapshot = artifact.get("input_snapshot")
     if not isinstance(snapshot, dict) or snapshot.get("schema") != 1 or artifact.get("inputs_unchanged") is not True:
         fail("task test-run lacks stable input fingerprints; rerun tests")
-    script = sibling_script("test-run")
-    spec = importlib.util.spec_from_file_location("lifecycle_test_runner", script)
-    if spec is None or spec.loader is None:
-        fail(f"cannot load test runner: {script}")
-    runner = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(runner)
+    runner = sibling_checker("test-run")
     testplans = artifact.get("testplans")
     if not isinstance(testplans, list) or not all(isinstance(path, str) for path in testplans):
         fail("task test-run has invalid testplan bindings")
@@ -473,27 +652,38 @@ def validate_test_inputs(
 
 
 @read_only_validation
-def receipt_payload(root: Path, task_path: Path, task: dict[str, object], stage: str) -> dict[str, object]:
+def receipt_payload(
+    root: Path, task_path: Path, task: dict[str, object], stage: str, *,
+    prior_implementation_paths: list[str] | None = None,
+) -> dict[str, object]:
     inputs = {
         path.relative_to(root).as_posix(): sha256_file(path)
         for path in artifact_inputs(root, task_path, task, stage)
     }
-    if stage == "acceptance":
-        report = task_path.parent / str(task.get("acceptance_report") or "acceptance-report.md")
-        verify_documentation_acceptance(task_path, task, shared_read_text(report))
     payload: dict[str, object] = {
         "status": "complete",
         "task_binding_schema": TASK_BINDING_SCHEMA,
         "task_binding_sha256": task_binding(task, stage),
         "inputs": inputs,
     }
+    if stage == "acceptance":
+        report = task_path.parent / str(task.get("acceptance_report") or "acceptance-report.md")
+        text = shared_read_text(report)
+        verify_documentation_acceptance(task_path, task, text)
+        payload["review_binding"] = verify_review(task_path, task, text)
+    if stage == "proposal":
+        payload["risk_obligations"] = risk_obligations(task_path)
+    if stage == "design":
+        risk_obligations(task_path)
     if stage == "testing":
         if testing_exception(root, task_path, task) is None:
             artifact = latest_test_artifact(root, task_path, task)
             payload["test_run"] = artifact.relative_to(root).as_posix()
             payload["test_run_sha256"] = sha256_file(artifact)
     if stage == "implementation":
-        payload["delivery_snapshot"] = delivery_snapshot(root, task)
+        changed = implementation_paths(root, task, prior_implementation_paths)
+        payload["implementation_paths"] = changed
+        payload["delivery_snapshot"] = delivery_snapshot(root, task, changed)
     return payload
 
 
@@ -520,7 +710,10 @@ def record_stage(
     missing = [name for name in required_stages(task_path, task, STAGES[:index]) if name not in stages]
     if missing:
         fail(f"cannot record {stage} before prior stages: {', '.join(missing)}")
-    stages[stage] = receipt_payload(root, task_path, task, stage) if payload is None else payload
+    if payload is None:
+        prior = state.pop("prior_implementation_paths", None) if stage == "implementation" else None
+        payload = receipt_payload(root, task_path, task, stage, prior_implementation_paths=prior)
+    stages[stage] = payload
     for later in STAGES[index + 1 :]:
         stages.pop(later, None)
     write_state(state_path(task_path, task), state)
@@ -531,7 +724,11 @@ def clear_from(task_path: Path, task: dict[str, object], stage: str) -> None:
     stages = state["stages"]
     assert isinstance(stages, dict)
     for name in STAGES[STAGES.index(stage) :]:
-        stages.pop(name, None)
+        removed = stages.pop(name, None)
+        # A return resets the baseline. Carry paths forward, never old hashes.
+        if name == "implementation" and isinstance(removed, dict) and removed.get("implementation_paths"):
+            state["prior_implementation_paths"] = checked_implementation_paths(removed["implementation_paths"])
+    retire_review(state)
     write_state(state_path(task_path, task), state)
 
 
@@ -581,11 +778,23 @@ def verify_receipt_evidence(
 ) -> None:
     if receipt.get("inputs") != expected_receipt_inputs(root, task_path, task, stage, design_sources=design_sources):
         fail(f"high-risk stage receipt inputs are missing or stale: {stage}")
+    if stage == "proposal":
+        current = risk_obligations(task_path)
+        bound = receipt.get("risk_obligations", {})
+        if not isinstance(bound, dict) or current.keys() != bound.keys() or any(
+            not isinstance(bound[key], list) or sorted(checks) != sorted(bound[key])
+            for key, checks in current.items()
+        ):
+            fail("applicable risks or required_checks changed; return to proposal for confirmation")
     if stage == "acceptance":
         report = task_path.parent / str(task.get("acceptance_report") or "acceptance-report.md")
         verify_documentation_acceptance(task_path, task, shared_read_text(report))
-    if stage == "implementation" and receipt.get("delivery_snapshot") != delivery_snapshot(root, task):
-        fail("implementation delivery content changed since completion; return to implementation")
+        if receipt.get("review_binding") != verify_review(task_path, task, shared_read_text(report)):
+            fail("acceptance receipt has a stale independent review binding")
+    if stage == "implementation":
+        changed = checked_implementation_paths(receipt.get("implementation_paths"))
+        if receipt.get("delivery_snapshot") != delivery_snapshot(root, task, changed):
+            fail("implementation delivery content changed since completion; return to implementation")
     if stage == "testing":
         if testing_exception(root, task_path, task) is not None:
             return
@@ -629,11 +838,6 @@ def verify_documentation_acceptance(task_path: Path, task: dict[str, object], te
         if (entry.get("document") != review["path"] or entry.get("status") != "pass"
                 or len(evidence) < 24 or re.search(r"<[^>]+>|\b(?:TODO|TBD|pending)\b", evidence, re.I)):
             fail(f"documentation change needs concrete passing acceptance evidence: {review['path']}")
-
-
-def sibling_script(name: str) -> Path:
-    installed = Path(__file__).with_name(f"{name}.py")
-    return installed if installed.is_file() else Path(__file__).with_name(f"{name}.template.py")
 
 
 def main() -> int:

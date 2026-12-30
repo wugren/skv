@@ -1,0 +1,40 @@
+schema_version: 1
+
+# Task manifest per task-entry-gate-rules.md and schema-validation-rules.md#canonical-task-manifest.
+# Every governed task creates this manifest plus proposal.md before user confirmation.
+workflow_tier: pending
+# Uncomment only when all requested code changes are tests; see test-design-rules.md#test-only-delivery.
+# test_only: true
+
+# Canonical task identity; other artifacts reference this file rather than duplicating it.
+version: unreleased
+packet_module: ssh-agent
+task_name: 001-example-task
+stage: proposal
+
+# Artifact paths per task-entry-gate-rules.md#tier-default-flows and task-execution-rules.md.
+proposal: proposal.md
+completion_report: completion-report.md
+design: design.md
+testing: testing.md
+testplan: testplan.yaml
+# testplan_exception: harness/custom-rules/manual-testing.md
+acceptance_report: acceptance-report.md
+risk_profile: risk-profile.yaml
+# Machine-owned lifecycle receipts; mutate only through task-transition.py.
+lifecycle_state: lifecycle.json
+
+# Canonical changed-path and baseline evidence; semantics live in schema-validation-rules.md#receipt-binding
+# and task-execution-rules.md. Evidence only, never filesystem authorization.
+changed_paths_file: .harness/evidence/unreleased/stage-scope/001-example-task.paths
+baseline_manifest:
+
+# Additional delivery dependencies per schema-validation-rules.md#receipt-binding.
+delivery_dependencies: []
+
+# Per-change scope; risk judgments live only in risk-profile.yaml.
+changes:
+  - id: CHG-example
+    target_module: ssh-agent
+    scope_paths: ["docs/ssh-agent-console.html"]
+    changed_paths_file:

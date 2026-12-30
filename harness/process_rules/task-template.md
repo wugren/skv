@@ -11,7 +11,6 @@
 - Task Packet: `.harness/tasks/<version>/modules/<project-or-globals>/<task-seq>-<task-slug>/`
 - Submodule:
 - change_id:
-- Owner:
 - Parent Task:
 - Depends On:
 
@@ -35,10 +34,11 @@
 - Constraints:
 
 ## Entry Checks
-- [ ] This generic downstream staged-task template is used only for confirmed high-risk work; lower tiers still retain their common `task.yaml` plus approved `proposal.md`, and standard additionally uses `.harness/changes/<change>.md`
+- [ ] This generic downstream staged-task template is used only for confirmed high-risk work; standard follows [Tier Default Flows](../rules/task-entry-gate-rules.md#tier-default-flows)
 - [ ] If this task may affect code, tests, runtime behavior, UI behavior, build behavior, bugfixes, optimization, or refactoring, `harness/rules/task-entry-gate-rules.md` was applied first
 - [ ] Required upstream documents exist
 - [ ] Required upstream approvals exist
+- [ ] The owner independently checked the inputs under [High-Risk Stage Responsibilities](../rules/task-execution-rules.md#high-risk-stage-responsibilities)
 - [ ] The changed-path manifest contains only the active stage's artifacts; needed cross-stage work was returned or split
 - [ ] Filesystem access is not granted by stage metadata; stage-scope completion nevertheless rejects out-of-stage changed paths
 - [ ] If this is an implementation or bugfix task, active `version`, packet `module`, `target_module`, and `change_id` are explicit

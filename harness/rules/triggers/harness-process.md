@@ -1,6 +1,6 @@
 # Harness And Process Trigger
 
-## Required Coverage
+## Required Coverage After High-Risk Confirmation
 - Design states the task-routing, checking, evidence, CI, template, or acceptance behavior being changed.
 - Validation includes a generated-scaffold or checker scenario that fails before the change when practical and passes afterward.
 

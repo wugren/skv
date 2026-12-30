@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 from task_manifest import PUBLIC_API_IMPACTS, CONTRACT_ASSERTIONS, MIGRATION_STATUSES
-from task_manifest import markdown_table
+from task_manifest import markdown_table, sibling_checker, uses_temporary_diagnostics
 from task_manifest import cached_parse, read_only_validation, read_text as shared_read_text
 from task_manifest import TaskManifestError, proposal_test_design, missing_testplan_exception, parse_task_manifest
 from task_manifest import TEST_CASE_TYPES as CASE_TYPES, TEST_ELEMENT_TYPES as DESIGN_ELEMENT_TYPES
@@ -317,6 +317,7 @@ LIST_FIELDS = {"change_ids", "case_types", "element_types"}
 COVERAGE_FIELDS = LIST_FIELDS | {"id", "design_source", "target", "level", "status", "test", "step_id", "assertion", "reason"}
 
 
+@cached_parse
 def coverage_rows(packet: Path, *, allow_missing_testplan: bool = False) -> tuple[Path, list[dict[str, object]]]:
     """Read one authoritative coverage list; Markdown is only an explicit plan exception."""
     plan = packet / "testplan.yaml"
@@ -330,6 +331,9 @@ def coverage_rows(packet: Path, *, allow_missing_testplan: bool = False) -> tupl
             converted.append({key: coverage_list(value, source) if key in LIST_FIELDS else value for key, value in row.items()})
         return source, converted
     text = read_text(plan)
+    for line in text.splitlines():
+        if re.match(r"^\s*(?:run|workdir|test|evidence_inputs):", line) and uses_temporary_diagnostics(line):
+            fail(f"{plan} temporary diagnostics cannot serve as formal verification")
     blocks = list(re.finditer(r"(?ms)^coverage:\s*\n(.*?)(?=^[A-Za-z_][A-Za-z0-9_-]*:|\Z)", text))
     if len(blocks) != 1:
         fail(f"{plan} requires exactly one coverage list")
@@ -477,8 +481,13 @@ def check_proposal_test_bindings(packet: Path, *, allow_missing_testplan: bool =
         planned = proposal_test_design(packet / "proposal.md")
     except (TaskManifestError, OSError) as error:
         fail(str(error))
+    profile = packet / "risk-profile.yaml"
+    if profile.is_file():
+        obligations = sibling_checker("risk-profile-check").required_cases(profile)
+        if obligations and not (packet / "testplan.yaml").is_file():
+            fail("required_checks need a runnable testplan.yaml even with a missing-plan exception")
     if not planned:
-        fail("proposal has no test design; skip testing and enter independent acceptance")
+        fail("proposal has no test design; testing cannot run")
     source, actual = coverage_rows(packet, allow_missing_testplan=allow_missing_testplan)
     by_id = {row["id"]: row for row in actual}
     if set(by_id) != {row["id"] for row in planned}:

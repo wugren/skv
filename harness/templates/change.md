@@ -1,3 +1,4 @@
+<!-- Legacy only for packets already bound to a change record. New standard packets use completion-report.md. -->
 # [Change Title]
 
 - Status: active / complete / upgraded

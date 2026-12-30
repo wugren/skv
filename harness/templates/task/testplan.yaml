@@ -1,10 +1,6 @@
-# Instantiate only when proposal has a user-confirmed Test Design. Preserve its case IDs, targets, tags, levels, change bindings, and assertions; add execution wiring here. New/changed cases return to proposal for user confirmation.
-# For test_only: true execute the tests delivered in implementation. Keep default compiler build directories.
-# Finish all confirmed test generation and runner registration before executing tests.
-# Commands select only confirmed cases, with explicit filters for existing suites.
-# After test or production implementation repairs, rerun the complete task-scoped all selection.
+# Completed-testing metadata per harness/rules/testing-doc-rules.md, schema-validation-rules.md#testplan-schema,
+# and test-design-rules.md#execution-recording. Generate after implementation.
 schema_version: 1
-# Required completed-testing metadata unless a versioned local exception applies. Generate after implementation.
 task_manifest: task.yaml
 risk_profile: risk-profile.yaml
 api_impact:
@@ -12,15 +8,16 @@ api_impact:
   crate_root_export_change: false
   build_surface_change: false
   documentation_examples_affected: false
-# Exact files or directories whose current content binds the run artifact. Risk-triggered
-# API/build-surface tasks must include production scope, repository consumers, fixtures,
-# test code, and documentation examples. testplan.yaml itself is always included.
+# Exact files/directories binding run artifacts; full semantics and API/build required_kinds
+# live in unified-test-entry-rules.md and test-design-rules.md#api-and-repository-consumer-contracts.
+# testplan.yaml itself is always included.
 evidence_inputs: ["src"]
 contract_checks:
   mode: disabled
   reason: no breaking API, crate-root export, build-surface, or documentation-example impact
   steps: []
-# Risk-triggered example (enable only kinds implementing confirmed proposal obligations):
+# Risk-triggered contract step kinds/assertions are defined in test-design-rules.md#api-and-repository-consumer-contracts;
+# enable only kinds implementing confirmed proposal obligations. Example rows:
 # contract_checks:
 #   mode: enabled
 #   steps:
@@ -42,19 +39,19 @@ contract_checks:
 #       name: fail on unallowlisted repository references to removed symbols
 #       change_ids: ["CHG-example"]
 #       # Optional helper: install it first, or use the project scanner.
-#       run: ["python", "./harness/scripts/consumer-closure-check.py", "--version", "<version>", "--module", "<module>", "--task-name", "<task-name>"]
+#       run: ["uv", "run", "--active", "python", "./harness/scripts/consumer-closure-check.py", "--version", "v0.1", "--module", "example-module", "--task-name", "001-example-task"]
 #     - id: repository-compile-closure
 #       kind: repository-compile-closure
 #       assertion: repository-consumers-compile
 #       name: compile affected repository consumers without running tests
 #       change_ids: ["CHG-example"]
-#       run: ["cargo", "test", "--manifest-path", "src/Cargo.toml", "-p", "<package>", "--no-run", "--all-targets"]
+#       run: ["cargo", "test", "-p", "<package>", "--no-run", "--all-targets"]
 #     - id: documentation-examples
 #       kind: documentation-examples
 #       assertion: documentation-examples-compile
 #       name: compile and run doctests or a repository-defined README compile fixture
 #       change_ids: ["CHG-example"]
-#       run: ["cargo", "test", "--manifest-path", "src/Cargo.toml", "-p", "<package>", "--doc"]
+#       run: ["cargo", "test", "-p", "<package>", "--doc"]
 defaults:
   # Repository-relative directory; applies to level and contract commands.
   workdir: .
@@ -63,12 +60,7 @@ defaults:
   # String overrides merged into the inherited process environment. Inline or
   # indented mappings are supported (for example env: {APP_MODE: test}).
   env: {}
-# Cover affected behavior and risk boundaries at the lowest effective level.
-# Reuse existing tests or current coverage reports; group related cases/gaps.
-# Only applicable tags are required, without a full category matrix per change.
-# Security, data, concurrency, and recovery paths retain explicit failure,
-# boundary, and invariant evidence or concrete gaps. See test-design-rules.md.
-# Scalars are single-line; list fields use inline quoted strings.
+# Coverage/levels schema and rules live in test-design-rules.md#execution-recording and unified-test-entry-rules.md.
 coverage:
   - id: T-001
     change_ids: ["CHG-example"]
@@ -81,9 +73,7 @@ coverage:
     test: "tests/unit/example-module/test_store.py::test_missing_key"
     step_id: example-unit
     assertion: "missing key returns None without creating a record"
-# Non-covered records use status: gap/manual/disabled/not-applicable and a concrete reason.
-# Manual/disabled records may inherit the matching level's reason instead of repeating it.
-# Copy other confirmed proposal cases/gaps and their tags; do not design new cases here.
+# Other statuses and reasons follow test-design-rules.md#execution-recording.
 levels:
   unit:
     mode: enabled

@@ -184,6 +184,7 @@ def refresh_documentation(root: Path, task_path: Path, task: dict[str, object],
         lifecycle.verify_receipt_evidence(root, task_path, task, stage, updated[stage])
     run_document_checks(root, task, stage)
     updated.pop("acceptance", None)
+    lifecycle.retire_review(state)
     state["stages"] = updated
     lifecycle.write_state(lifecycle.state_path(task_path, task), state)
     for review in updated[stage]["documentation_reviews"][-len(changed):]:
@@ -195,9 +196,18 @@ def main() -> int:
     parser.add_argument("--root", default=".")
     parser.add_argument("--task", required=True)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("advance")
+    advance = commands.add_parser("advance")
     commands.add_parser("complete")
+    begin = commands.add_parser("begin-review")
+    # Accept legacy flags from existing callers without imposing an agent model.
+    begin.add_argument("--contributor", action="append", help=argparse.SUPPRESS)
+    review = commands.add_parser("review")
+    review.add_argument("--challenge", required=True)
+    review.add_argument("--result", choices=("pass", "block"), required=True)
+    review.add_argument("--evidence", required=True)
     refreshed = commands.add_parser("refresh-documentation")
+    for command in (advance, refreshed):
+        command.add_argument("--owner", help=argparse.SUPPRESS)
     refreshed.add_argument("--stage", required=True, choices=("design", "testing"))
     refreshed.add_argument("--reason", required=True)
     refreshed.add_argument("--review-evidence", required=True)
@@ -214,11 +224,27 @@ def main() -> int:
     task = lifecycle.validate_task(task_path)
     current = str(task["stage"])
 
+    if args.command == "begin-review":
+        label, token = lifecycle.begin_review(root, task_path, task)
+        print(f"{label}: {token}")
+        return 0
+
+    if args.command == "review":
+        token = lifecycle.submit_review(task_path, task, args.challenge,
+                                        args.result, args.evidence)
+        if args.result == "block":
+            print("Review blocked; route the findings before continuing")
+        else:
+            print("Review binding:", token)
+        return 0
+
     if args.command == "refresh-documentation":
         refresh_documentation(root, task_path, task, args.stage, args.reason, args.review_evidence)
         print(f"task-transition: refreshed {args.stage} documentation; independent acceptance required")
         return 0
 
+    # Validate existing state before completion checks or baseline retirement.
+    lifecycle.load_state(task_path, task, required=False)
     if args.command == "advance":
         if current == "acceptance":
             fail("acceptance has no next stage; use complete")

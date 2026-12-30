@@ -1,18 +1,14 @@
 schema_version: 1
 task_manifest: task.yaml
 
-# `risk-profile-check.py --prepare --task <packet>/task.yaml` writes these
-# task/change and source bindings. Proposal/design changes then invalidate this
-# profile until its judgments are reviewed and the bindings are prepared again.
+# Schema, ownership, and prepare workflow live in schema-validation-rules.md#task-risk-profile-schema.
 change_ids: ["CHG-example"]
 source_bindings:
   proposal: proposal.md
   design_source:
 
-# One task-level matrix. Stage documents reference this file and never copy it.
-# Proposal owns applies/evidence. Design owns required_checks for applicable
-# risks. Testing implements those checks; acceptance may consult the profile
-# but does not require or verify risk evidence as an acceptance gate.
+# Before high-risk confirmation use planned proposal case IDs, e.g. required_checks: ["T-001"].
+# See schema-validation-rules.md#mandatory-risk-checks.
 risks:
   contract:
     applies: false

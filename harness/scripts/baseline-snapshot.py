@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
+from task_manifest import TaskManifestError, parse_task_manifest
+
 
 TASK_ID_PART_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 WORKTREE_BASELINE_KIND = "working-tree-content-baseline"
@@ -294,14 +296,20 @@ def file_record(root: Path, relative: str, task_dir: Path) -> dict[str, str]:
     return {"path": normalized, "snapshot": snapshot_relative.as_posix()}
 
 
-def task_binding(root: Path, raw_task: str) -> dict[str, str]:
+def task_binding(root: Path, raw_task: str) -> dict[str, object]:
     supplied = Path(raw_task)
     if supplied.is_absolute():
         try:
             raw_task = supplied.resolve().relative_to(root.resolve()).as_posix()
         except ValueError:
             fail(f"task manifest resolves outside the repository: {raw_task}")
-    relative, _ = repo_path(root, raw_task, "task manifest", must_exist=True)
+    relative, path = repo_path(root, raw_task, "task manifest", must_exist=True)
+    try:
+        task = parse_task_manifest(path)
+    except (TaskManifestError, OSError) as error:
+        fail(str(error))
+    if task.get("workflow_tier") == "standard" and task.get("test_only"):
+        return {"path": relative, "test_only": True}
     return {"path": relative}
 
 
@@ -480,7 +488,11 @@ def verify_hybrid(
 ) -> tuple[Path, dict[str, object]]:
     root = require_git_root(root)
     manifest, payload = load_hybrid(root, raw_manifest)
-    if payload.get("task_manifest") != task_binding(root, raw_task):
+    binding = task_binding(root, raw_task)
+    # Older baselines bound only the path. Never allow a captured restriction to disappear.
+    if payload.get("task_manifest") == {"path": binding["path"], "test_only": True} and not binding.get("test_only"):
+        fail("cannot drop test_only after the standard pre-edit baseline")
+    if payload.get("task_manifest") not in (binding, {"path": binding["path"]}):
         fail("task manifest path does not match the captured baseline")
     verify_copied_files(root, manifest, payload)
     verify_workspace_snapshots(manifest, payload)

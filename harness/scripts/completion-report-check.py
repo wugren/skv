@@ -8,13 +8,15 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path, PurePosixPath
 
-from task_manifest import concrete_review_evidence as concrete, validate_change_review
-from task_manifest import markdown_section, markdown_table
+from task_manifest import GENERIC_EVIDENCE, concrete_review_evidence as concrete, validate_change_review
+from task_manifest import markdown_section, markdown_table, uses_temporary_diagnostics
 from task_manifest import TaskManifestError, content_digest, parse_task_manifest
+from task_manifest import markdown_prose, proposal_test_design, sibling_checker
 
 
 EMPTY_VALUES = {"", "-", "none", "null", "pending", "tbd", "todo"}
@@ -136,14 +138,114 @@ def validate_change_record(root: Path, task_path: Path, task: dict[str, object])
     check = bullet(verification, "Targeted check", path)
     result = bullet(verification, "Result", path)
     residual = bullet(verification, "Residual risk or follow-up", path, allow_not_applicable=True)
-    if check.lower() == "not-run" or result.lower() not in {
+    if uses_temporary_diagnostics(check) or check.lower() == "not-run" or result.lower() not in {
         "pass", "passed", "success", "succeeded"
     }:
         fail(f"{path} complete change record requires passing targeted verification")
     return relative
 
 
-def delivery_fingerprint(root: Path, task_path: Path, task: dict[str, object], record: str) -> str:
+def compact_evidence(value: str) -> bool:
+    normalized = " ".join(value.casefold().split()).strip("` .")
+    return (
+        normalized not in EMPTY_VALUES | GENERIC_EVIDENCE | {"n/a", "na", "not-run", "pass", "passed"}
+        and not re.fullmatch(r"<[^>]+>", normalized)
+    )
+
+
+def compact_field(body: str, label: str, path: Path) -> str:
+    matches = re.findall(rf"(?im)^[ \t]*-[ \t]*{re.escape(label)}:[ \t]*(.*)$", body)
+    if len(matches) != 1 or not matches[0].strip():
+        fail(f"{path} requires exactly one non-empty {label}")
+    value = matches[0].strip()
+    if value.lower() in {"-", "pending", "todo", "tbd"} or re.fullmatch(r"<[^>]+>", value):
+        fail(f"{path} missing concrete {label}")
+    return value
+
+
+def compact_verification(text: str, path: Path) -> str:
+    if len(re.findall(r"(?m)^##[ \t]+Verification[ \t]*$", text)) != 1:
+        fail(f"{path} requires one Verification section")
+    body = section_body(text, "Verification", path).strip()
+    check = compact_field(body, "Targeted check", path)
+    result = compact_field(body, "Result", path)
+    if uses_temporary_diagnostics(check) or not compact_evidence(check) or result.lower() not in {
+        "pass", "passed", "success", "succeeded"
+    }:
+        fail(f"{path} requires completed passing targeted verification")
+    return body
+
+
+def test_only_evidence(root: Path, task_path: Path, task: dict[str, object]) -> tuple[Path, str, set[str]]:
+    """Bind planned cases to live test files in the task-start delta."""
+    scope = sibling_checker("stage-scope-check")
+    _, manifest = safe_root_relative(root, task["changed_paths_file"], "changed paths")
+    receipt = manifest.with_suffix(".tests.json")
+    if not manifest.is_relative_to(root / ".harness/evidence") or manifest.suffix != ".paths" or receipt.is_symlink():
+        fail("test_only requires local task evidence under .harness/evidence/")
+    baselines = scope.baseline_sources_from_manifest(root, task["baseline_manifest"])
+    delivered = set()
+    for name in read_text(manifest).splitlines():
+        _, source = safe_root_relative(root, name, "test_only delivery")
+        if not scope.allowed_for_stage(name, "implementation", task["version"], task["packet_module"], test_only=True):
+            if not scope.rust_inline_test_only_change(root, name, baselines):
+                fail(f"test_only forbids production changes: {name}")
+        if source.is_file() and not (root / name).is_symlink() and not scope.is_unified_test_entrypoint(name):
+            delivered.add(name)
+    if not delivered:
+        fail("test_only requires at least one added or modified test file")
+
+    verification = task_path.with_name("completion-report.md")
+    if task.get("change_record"):
+        _, verification = safe_root_relative(root, task["change_record"], "change_record")
+    body = compact_verification(read_text(verification), verification)
+    check = compact_field(body, "Targeted check", verification).strip("`")
+    planned = {case["id"]: case["change_ids"] for case in proposal_test_design(task_path.with_name("proposal.md"))
+               if case["status"] == "planned"}
+    scopes = {change["id"]: [p.replace("\\", "/").rstrip("/") for p in change["scope_paths"]]
+              for change in task["changes"]}
+    selectors = set()
+    for row in re.findall(r"(?mi)^Test case:[ \t]*(.*)$", markdown_prose(body)):
+        fields = [value.strip().strip("`") for value in row.split("|")]
+        if len(fields) != 3 or fields[0] not in planned:
+            fail(f"test_only requires one Test case: <planned id> | <changed file> | <test name> per case: {row}")
+        case, name, selector = fields
+        changes = planned.pop(case)
+        if name not in delivered or not all(scope.in_scope_paths(name, scopes[cid]) for cid in changes):
+            fail(f"test_only case {case} must bind a changed test in its change scope: {name}")
+        if not non_empty(selector) or not re.search(r"(?<!\w)" + re.escape(selector) + r"(?!\w)", read_text(root / name)):
+            fail(f"test_only case {case} requires a native test name in {name}: {selector}")
+        selectors.add(selector)
+    if planned:
+        fail(f"test_only missing Test case execution bindings: {', '.join(sorted(planned))}")
+    return receipt, check, selectors
+
+
+def run_delivered_tests(
+    root: Path, argv: list[str] | None, receipt: Path, check: str, selectors: set[str],
+) -> None:
+    # Never execute a command read from a task or report.
+    if not argv or check not in {shlex.join(argv), subprocess.list2cmdline(argv)}:
+        fail("test_only review requires --run-tests followed by the exact Targeted check command")
+    # A failed rerun on identical inputs must supersede a previous pass.
+    receipt.unlink(missing_ok=True)
+    result = subprocess.run(argv, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    output = result.stdout.decode("utf-8", errors="replace")
+    print(output, end="")
+    if result.returncode:
+        fail(f"test_only command exited with status {result.returncode}")
+    lines = [line for line in re.sub(r"\x1b\[[0-9;]*m", "", output).splitlines()
+             if not re.search(r"(?i)\b(?:skip(?:ped)?|ignored|failed|xfail|xpass|todo)\b", line)]
+    for selector in selectors:
+        pattern = re.compile(r"(?<!\w)" + re.escape(selector) + r"(?!\w)")
+        if not any(pattern.search(line) and re.search(r"(?i)(?:^|\s)(?:ok|pass|passed|[✓✔])(?:\s|$)", pattern.sub("", line))
+                   for line in lines):
+            fail(f"test_only missing passing output for {selector}; run the selected tests in verbose mode")
+
+
+def delivery_fingerprint(
+    root: Path, task_path: Path, task: dict[str, object], record: str = "", *, report_text: str | None = None,
+) -> str:
     """Bind the reviewed proposal, verification record and live delivery, including docs."""
     _, manifest = safe_root_relative(root, str(task["changed_paths_file"]), "changed paths")
     paths = set(read_text(manifest).splitlines())
@@ -157,7 +259,9 @@ def delivery_fingerprint(root: Path, task_path: Path, task: dict[str, object], r
     if status.returncode or head.returncode not in {0, 1}:
         fail("cannot determine delivery fingerprint from Git working tree")
     paths.update(os.fsdecode(item[3:]) for item in status.stdout.split(b"\0") if item)
-    paths.update((record, task_path.relative_to(root).as_posix(),
+    if record:
+        paths.add(record)
+    paths.update((task_path.relative_to(root).as_posix(),
                   task_path.with_name("proposal.md").relative_to(root).as_posix()))
     entries = []
     for name in sorted(paths):
@@ -172,7 +276,43 @@ def delivery_fingerprint(root: Path, task_path: Path, task: dict[str, object], r
         else:
             entries.append((name, "missing"))
     binding = [head.stdout.decode().strip(), content_digest(manifest), entries]
+    if not record:
+        # Review fills in the rest of the report after this snapshot.
+        report = task_path.with_name("completion-report.md")
+        binding.append(compact_verification(report_text if report_text is not None else read_text(report), report))
     return hashlib.sha256(json.dumps(binding).encode()).hexdigest()
+
+
+def check_compact_report(
+    path: Path, text: str, scope: str, root: Path, task_path: Path,
+    task: dict[str, object], expected_ids: set[str],
+) -> None:
+    for heading in ("Object and Scope", "Proposal Consistency", "Conclusion"):
+        if len(re.findall(rf"(?m)^##[ 	]+{heading}[ 	]*$", text)) != 1:
+            fail(f"{path} requires one {heading} section")
+    rows = table_rows(text, "Proposal Consistency", path)
+    if len(rows) != len(expected_ids) or {row.get("change_id") for row in rows} != expected_ids:
+        fail(f"{path} Proposal Consistency requires one row per change_id")
+    for row in rows:
+        for key in ("delivery_evidence", "counterexample"):
+            value = row.get(key, "").strip()
+            if not compact_evidence(value):
+                fail(f"{path} {row['change_id']} requires concrete {key}")
+        if row.get("status", "").lower() not in REVIEW_STATUSES:
+            fail(f"{path} {row['change_id']} needs pass or fail")
+    conclusion = section_body(text, "Conclusion", path)
+    label = "Accepted / rejected / needs changes"
+    result = compact_field(conclusion, label, path).lower()
+    # Index removal looks for the verdict in the entire report.
+    compact_field(text, label, path)
+    findings = compact_field(conclusion, "Open findings", path)
+    if result not in RESULTS:
+        fail(f"{path} has unsupported conclusion: {result}")
+    if result == "accepted":
+        if findings.lower() != "none" or any(row["status"].lower() != "pass" for row in rows):
+            fail(f"{path} accepted conclusion requires passing review and no open findings")
+        if compact_field(scope, "Delivery fingerprint", path) != delivery_fingerprint(root, task_path, task, report_text=text):
+            fail("delivery fingerprint changed since review; verify and review the current delivery again")
 
 
 def check_report(path: Path, root: Path) -> None:
@@ -181,16 +321,6 @@ def check_report(path: Path, root: Path) -> None:
     except ValueError:
         fail(f"completion report resolves outside repository: {path}")
     text = read_text(path)
-    discovery_heading = re.search(
-        r"(?m)^##\s+Independent Defect Discovery\s*$", text
-    )
-    conclusion_heading = re.search(r"(?m)^##\s+Conclusion\s*$", text)
-    if not discovery_heading or not conclusion_heading:
-        fail(
-            f"{path} requires Independent Defect Discovery and Conclusion sections"
-        )
-    if discovery_heading.start() > conclusion_heading.start():
-        fail(f"{path} must complete independent defect discovery before conclusion")
     scope = section_body(text, "Object and Scope", path)
     manifest_value = bullet(scope, "Task manifest", path)
     if manifest_value != "task.yaml":
@@ -240,6 +370,23 @@ def check_report(path: Path, root: Path) -> None:
     if proposal_ids != expected_ids:
         fail(f"{proposal} Proposal Items change_id coverage must exactly match task.yaml")
 
+    if task.get("test_only"):
+        receipt, _, selectors = test_only_evidence(root, task_path, task)
+        expected_run = {"fingerprint": compact_field(scope, "Delivery fingerprint", path), "passed": sorted(selectors)}
+        if not receipt.is_file() or json.loads(read_text(receipt)) != expected_run:
+            fail("test_only requires a current passing run for the reviewed fingerprint; repeat review with --run-tests")
+
+    if not task.get("change_record"):
+        check_compact_report(path, text, scope, root, task_path, task, expected_ids)
+        return
+
+    # Existing packets retain their external record, review tables and fingerprint.
+    discovery_heading = re.search(r"(?m)^##\s+Independent Defect Discovery\s*$", text)
+    conclusion_heading = re.search(r"(?m)^##\s+Conclusion\s*$", text)
+    if not discovery_heading or not conclusion_heading:
+        fail(f"{path} requires Independent Defect Discovery and Conclusion sections")
+    if discovery_heading.start() > conclusion_heading.start():
+        fail(f"{path} must complete independent defect discovery before conclusion")
     change_record = bullet(scope, "Change record", path, allow_not_applicable=True)
     expected_record = validate_change_record(root, task_path, task)
     if change_record != expected_record:
@@ -372,6 +519,7 @@ def main() -> int:
     parser.add_argument("report")
     parser.add_argument("--root", default=".")
     parser.add_argument("--review", action="store_true", help="print the delivery fingerprint before review")
+    parser.add_argument("--run-tests", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     root = Path(args.root).resolve()
     report = Path(args.report)
@@ -381,13 +529,26 @@ def main() -> int:
         task_path = report.resolve().parent / "task.yaml"
         try:
             task = parse_task_manifest(task_path)
-            record = validate_change_record(root, task_path, task)
+            record = validate_change_record(root, task_path, task) if task.get("change_record") else ""
+            if task.get("test_only"):
+                receipt, check, selectors = test_only_evidence(root, task_path, task)
+            elif args.run_tests is not None:
+                fail("--run-tests applies only to test_only review")
             fingerprint = delivery_fingerprint(root, task_path, task, record)
+            if task.get("test_only"):
+                run_delivered_tests(root, args.run_tests, receipt, check, selectors)
+                if fingerprint != delivery_fingerprint(root, task_path, task, record):
+                    fail("test_only delivery changed during execution; rerun against stable inputs")
+                with receipt.open("x", encoding="utf-8") as stream:
+                    json.dump({"fingerprint": fingerprint, "passed": sorted(selectors)}, stream)
         except (TaskManifestError, OSError, KeyError) as error:
             fail(str(error))
         print(f"Delivery fingerprint: {fingerprint}")
         return 0
-    check_report(report.resolve(), root)
+    try:
+        check_report(report.resolve(), root)
+    except (TaskManifestError, OSError, KeyError, json.JSONDecodeError) as error:
+        fail(str(error))
     print("completion-report-check: passed")
     return 0
 

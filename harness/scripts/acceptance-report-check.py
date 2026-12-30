@@ -9,7 +9,6 @@ prove that the reviewer found every real defect.
 from __future__ import annotations
 
 import argparse
-import importlib.util
 import re
 import sys
 from pathlib import Path
@@ -19,6 +18,7 @@ from task_manifest import markdown_section, markdown_table
 from task_manifest import (
     TaskManifestError,
     parse_task_manifest,
+    sibling_checker,
     read_only_validation,
     read_text as shared_read_text,
 )
@@ -203,17 +203,13 @@ def check_report(path: Path, text: str, root: Path) -> None:
     )
     if path.resolve() != expected.resolve():
         fail(f"{path} Object and Scope does not match report task packet path: {expected}")
-    if result == "accepted" and (path.parent / "lifecycle.json").is_file():
-        script = Path(__file__).with_name("lifecycle-check.py")
-        if not script.is_file():
-            script = Path(__file__).with_name("lifecycle-check.template.py")
-        spec = importlib.util.spec_from_file_location("acceptance_lifecycle", script)
-        if spec is None or spec.loader is None:
-            fail(f"cannot load lifecycle checker: {script}")
-        lifecycle = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(lifecycle)
-        task_path = path.parent / "task.yaml"
-        lifecycle.verify_documentation_acceptance(task_path, parse_task_manifest(task_path), text)
+    task_path = path.parent / "task.yaml"
+    task = parse_task_manifest(task_path)
+    if result == "accepted" and (task.get("workflow_tier") == "high-risk" or (path.parent / "lifecycle.json").is_file()):
+        lifecycle = sibling_checker("lifecycle-check")
+        lifecycle.verify_documentation_acceptance(task_path, task, text)
+        if task.get("workflow_tier") == "high-risk":
+            lifecycle.verify_review(task_path, task, text)
     proposal = path.parent / "proposal.md"
     if result == "accepted" and not proposal.is_file():
         fail(f"{path} cannot be accepted because required proposal is missing: {proposal}")

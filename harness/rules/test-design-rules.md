@@ -1,22 +1,35 @@
 # Test Design Rules
 
-Proposal owns case design and explicit user confirmation. High-risk keeps the coverage contracts below; standard applies them proportionately without downstream testing documents.
+Proposal owns case design. The parent obtains explicit user confirmation under [Mandatory Proposal Responsibility](task-entry-gate-rules.md#mandatory-proposal-responsibility). High-risk keeps the coverage contracts below. Standard applies them proportionately without downstream testing documents.
 
 ## Test-Only Delivery
 When the entire code request is to add or change tests, set `test_only: true` in `task.yaml` before confirmation. Use the usual tier criteria. Running existing tests alone is a [direct task](task-entry-gate-rules.md#direct-tasks). Mixed product and test changes use ordinary ownership.
 
 - List the requested tests once in `## Test Design` as the deliverables. Bind at least one `planned` case to each change. Confirm their scenarios and expected behavior once. Never add tests to test the tests or use `None` to skip execution.
-- Implement the confirmed tests, necessary fixtures and test registration during implementation. For standard work, run those tests directly as targeted verification.
+- Implement the confirmed tests, necessary fixtures and test registration during implementation. For standard work, use [Standard Test Execution](#standard-test-execution).
 - For high-risk work, design describes the test files and dependencies. Testing only maps the same case IDs to the delivered tests in `testplan.yaml`, runs that selection through the unified entrypoint and records results. Skip test generation in testing.
 - These ownership rules override the ordinary handoff and repair rules below. Return faulty test code, fixtures or registration to implementation, and execution metadata or evidence to testing. Rerun the delivered selection after repair. Report product bugs without changing production code or weakening expectations. Changes to agreed cases require proposal reconfirmation.
+
+### Standard Test Execution
+1. Include test files in `scope_paths` for each change before `pre-edit`. Name mixed Rust files explicitly for the [existing inline test exception](#unit). The baseline binds `test_only`. Review and completion reject production edits and deliveries without changed tests.
+2. In `## Verification` of `completion-report.md` (the bound change record for legacy packets), record the native command under `Targeted check` and one `- Test case: <planned id> | <changed test file> | <native test name>` per planned case. Use repository-relative paths and names found in the file. For example, `- Test case: TC-1 | tests/test_cart.py | test_empty_cart`.
+3. Run `harness-check.py --task <packet>/task.yaml --profile review --run-tests python -B -m unittest discover -s tests -p test_cart.py -v`, replacing everything after `--run-tests` with the recorded command. Use verbose output that pairs each test name with `ok`, `pass`, `passed`, `✓` or `✔` on one line. Static inspection, skipped tests and unrelated runs cannot substitute.
+4. Review automatically records the passing test names and delivery fingerprint on stable inputs. A failed rerun invalidates the previous pass. Repeat after repairs. Completion checks the current evidence without rerunning tests.
 
 ## Proposal Applicability
 Derive cases from requirements, user/business scenarios, supported inputs, observable outcomes, acceptance, and material risks. Existing sources clarify current behavior/feasibility; private methods, branches, and tentative implementation do not determine requirement coverage. Concrete fixtures, targets, consumer files, mocks, injection, commands, and branch/coverage analysis belong downstream.
 
-Always keep `## Test Design` with requirement scenarios/assertions/levels/gaps. No designed tests uses `None: <concrete reason>`, never a placeholder table; high-risk then skips testing/artifacts/receipt for independent acceptance. No execution evidence or testing-stage artifact is required before confirmation.
+Always keep `## Test Design` with requirement scenarios/assertions/levels/gaps. No designed tests uses `None: <concrete reason>`, never a placeholder table; high-risk may skip testing only under [Mandatory Risk Checks](schema-validation-rules.md#mandatory-risk-checks). No execution evidence or testing-stage artifact is required before confirmation.
 
 ## Proposal Test Handoff
-For ordinary deliveries, testing implements only confirmed cases/assertions/levels/coverage decisions. It may refine fixtures, input samples within confirmed domains, mocks, injection, functions, commands, and wiring; multiple checks may implement one case without reconfirmation. New/changed scenarios, assertions, levels, or coverage decisions return to proposal for explicit confirmation, never silent invention. Production-design problems return to design; production defects to implementation. Execution/repair order belongs to [Testing Document Rules](testing-doc-rules.md#generation-execution-and-repair).
+For ordinary deliveries, testing implements only confirmed cases/assertions/levels/coverage decisions. It may refine fixtures, input samples within confirmed domains, mocks, injection, functions, commands, and wiring; reuse existing tests first. Additional formal tests, including extra permanent cases under an existing ID, require explicit user confirmation before editing or registering them. New/changed scenarios, assertions, levels, or coverage decisions return to proposal for explicit confirmation, never silent invention. Production-design problems return to design; production defects to implementation. Execution/repair order belongs to [Testing Document Rules](testing-doc-rules.md#generation-execution-and-repair).
+
+## Temporary Diagnostics
+Both tiers, after confirmation. Actively search for defects in the changed behavior and affected callers. Challenge assumptions at likely failure boundaries. Start with source inspection and existing evidence. When a specific uncertainty remains, the implementation or testing owner may run a minimal, disposable probe without changing the approved test design or requesting separate test approval. Respect project permissions and safety constraints. Acceptance stays static and sends runtime questions back to the owning stage.
+
+- Prefer an inline command or an isolated file under git-ignored `.harness/diagnostics/<version>/<task-name>/` with disposable inputs. Keep probes out of product code, tracked test directories, fixtures, registrations, plans, CI, and commits. Never modify real user data or external services for a probe.
+- Keep only useful observations in existing task notes or findings. Remove the probe and its outputs after investigation, including on failure. Report any cleanup blocker. Never count probes toward formal coverage, risk checks, regression evidence or passing verification.
+- Repair confirmed in-scope defects and repeat affected verification. If a permanent test is necessary, explain the uncovered failure, why existing tests cannot catch it and the smallest proposed addition. Obtain explicit confirmation through proposal before adding it. Do not promote probes automatically or propose tests solely because a probe ran. Preserve test-only scope.
 
 ## Level Contracts
 Proposal selects behavior boundaries/outcomes; downstream testing inspects code and supplies runnable evidence. Cover affected behavior/material risks, reuse valid existing tests/current revision-bound coverage reports, and record specific gaps rather than inventories of unchanged logic.
@@ -70,7 +83,7 @@ Statuses: `planned`, `manual`, `disabled`, `gap`, `not-applicable`. Planned need
 ## Confirmation Presentation
 Every initial/revised confirmation message includes requirements and a numbered description of every current case: stable case ID, requirement/change IDs, scenario (preconditions/input/action), observable expected outcome, level, and status. Manual/disabled/gap/not-applicable entries state reasons and unverified outcomes. Links, packet tables, counts, or coverage summaries alone are insufficient; reused tests still need descriptions.
 
-Render this view from canonical proposal records in plain requirement language, preserving IDs/assertions/levels/decisions; it is not a second design artifact. If no tests are designed, explicitly explain why and that high-risk skips testing for independent acceptance.
+Render this view from canonical proposal records in plain requirement language, preserving IDs/assertions/levels/decisions; it is not a second design artifact. If no tests are designed, explain why and verify eligibility under [Mandatory Risk Checks](schema-validation-rules.md#mandatory-risk-checks) before proposing a skip.
 
 ## Execution Recording
 `testplan.yaml` owns one `coverage` list, preserving confirmed case IDs/change bindings/targets/tags/levels/assertions. Each record has `id`, `change_ids`, `design_source`, `target`, `case_types`, `element_types`, `level`, `status`; use single-line scalars and quoted inline lists for plural fields.

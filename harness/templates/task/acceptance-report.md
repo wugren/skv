@@ -7,6 +7,7 @@
 
 ## Object and Scope
 - Task manifest: task.yaml
+- Review binding: <copy the binding from the passing review for accepted delivery>
 - In-scope implementation:
 
 <!-- Acceptance uses static analysis only: inspect current sources and existing run
@@ -17,7 +18,7 @@ Otherwise use needs changes and return implementation defects to implementation,
 including delivered test code when test_only is true. Return execution defects and ordinary test defects to testing without another confirmation. -->
 
 ## Requirement Coverage
-<!-- Follow harness/rules/task-execution-rules.md#independent-review. Complete the fresh pass before accepting. Each change needs distinct concrete evidence in both review columns. -->
+<!-- Follow harness/rules/task-execution-rules.md#independent-review. Record distinct concrete evidence for Counterexample and Removal Check in the same review of each change. -->
 | change_id | Requirement or Boundary | Source | Implementation Evidence | Counterexample | Removal Check | Finding | Status |
 |-----------|-------------------------|--------|-------------------------|----------------|---------------|---------|--------|
 | CHG-example | required behavior or boundary | `proposal.md` section or item | concrete production path/symbol/runtime evidence | <failure scenario and source that rules it out or exposes it> | <what breaks if simplified or why no edit is needed> | <finding or outcome> | pass / fail |
