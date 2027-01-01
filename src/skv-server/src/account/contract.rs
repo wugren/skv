@@ -162,6 +162,16 @@ async fn login_endpoint(
         .and_then(|addr| addr.parse::<SocketAddr>().ok())
         .map(|addr| addr.ip().to_canonical());
     let result = login_exchange(&mut request, &manager).await;
+    if let (Ok(login), Some(listener)) = (&result, &listener) {
+        if !listener.prepare_login(&login.actor, source_ip).await {
+            let mut response=HyperResponse::new(http::StatusCode::SERVICE_UNAVAILABLE);
+            use sfo_http::http_server::Response;
+            response.insert_header(header::CACHE_CONTROL, http::HeaderValue::from_static("no-store"));
+            let _=response.set_content_type("application/json");
+            response.set_body(br#"{"error":"storage"}"#.to_vec());
+            return response;
+        }
+    }
     let outcome = if result.is_ok() {
         LoginOutcome::Succeeded {
             subject: AdminIdentity::SUBJECT,

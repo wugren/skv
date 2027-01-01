@@ -6,8 +6,7 @@ use std::{
 use http::{Method, StatusCode};
 use serde_json::{Value, json};
 use sfo_http::{
-    http_server::HttpServer,
-    hyper_server::{HyperHttpServer, HyperRequest},
+    hyper_server::{HyperRequest},
 };
 use skv_server::account::AdminAuthenticator;
 
@@ -453,21 +452,12 @@ async fn query(
     }))
 }
 
-pub(super) fn register(
-    server: &mut HyperHttpServer,
-    auth: Arc<AdminAuthenticator>,
-    storage: Arc<ServiceStorage>,
-    vault: Arc<VaultSession>,
-    runtime: RuntimeInfo,
-) {
+pub(super) fn register(server: &mut super::Routes, runtime: RuntimeInfo) {
     let runtime = Arc::new(runtime);
-    server.serve(ROUTE, Method::GET, move |request| {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        let vault = vault.clone();
+    server.serve(ROUTE, Method::GET, move |request, auth, user| {
         let runtime = runtime.clone();
         async move {
-            super::response(query(request, &auth, &storage, &vault, &runtime).await)
+            super::response(query(request, &auth, &user.storage, &user.vault, &runtime).await)
         }
     });
 }

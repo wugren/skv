@@ -11,6 +11,8 @@ __pycache__/
 config.yaml
 config.yaml.sqlite3
 config.yaml.sqlite3-*
+*.sqlite3.users/
+users/
 admin-signing.der
 .admin-signing-*.tmp
 data/vault.guard

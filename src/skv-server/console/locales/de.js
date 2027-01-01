@@ -1,4 +1,12 @@
 export default {
+  "锁定并退出": "Sperren und abmelden",
+  "仅退出管理台，保持 Agent 可用": "Agent bleibt aktiv",
+  "已停止接受新请求，正在清理密钥。": "Anfragen gesperrt. Schlüssel werden aus dem Speicher entfernt…",
+  "个人数据初始化或升级失败，请检查服务存储。": "Dateninitialisierung oder Upgrade fehlgeschlagen. Speicher prüfen.",
+  "当前账号没有此应用的访问权限。": "Dieses Konto hat keinen Zugriff auf diese App.",
+  "使用获授权的 BuckyOS 账号登录。退出管理台不退出 BuckyOS。": "Autorisiertes BuckyOS-Konto verwenden. BuckyOS bleibt angemeldet.",
+
+
   "语言": "Sprache",
   "跟随浏览器": "Browsersprache",
   "使用 BuckyOS 账号登录管理台。": "Melden Sie sich mit Ihrem BuckyOS-Konto an der Konsole an.",
@@ -17,7 +25,6 @@ export default {
   "正在检查…": "Wird geprüft…",
   "使用服务端配置的管理员账号登录。": "Melden Sie sich mit dem auf dem Server eingerichteten Administratorkonto an.",
   "会话仅在本页有效。刷新或关闭页面后需重新登录。": "Die Sitzung gilt nur für diese Seite. Nach dem Neuladen oder Schließen müssen Sie sich erneut anmelden.",
-  "仅此应用的安装者可登录。退出管理台后，BuckyOS 账号仍保持登录。": "Nur wer diese App installiert hat, kann sich anmelden. Beim Abmelden von der Konsole bleiben Sie bei BuckyOS angemeldet.",
   "正在验证当前 BuckyOS 账号…": "Aktuelles BuckyOS-Konto wird geprüft…",
   "当前页面不是安全上下文，缺少 WebCrypto（crypto.subtle），已拒绝提交凭据。请通过 HTTPS 或 http://127.0.0.1 访问。": "Diese Seite wird außerhalb eines sicheren Kontexts ausgeführt. WebCrypto (crypto.subtle) fehlt. Die Übermittlung der Zugangsdaten wurde blockiert. Verwenden Sie HTTPS oder http://127.0.0.1.",
   "编码无效": "Ungültige Kodierung",
@@ -29,7 +36,6 @@ export default {
   "请通过 BuckyOS 提供的 HTTPS 应用地址打开管理台。": "Öffnen Sie die Konsole über die von BuckyOS bereitgestellte HTTPS-Adresse der App.",
   "BuckyOS 认证服务暂不可用，请稍后重试。": "Der BuckyOS-Authentifizierungsdienst ist vorübergehend nicht verfügbar. Versuchen Sie es später erneut.",
   "BuckyOS 账号已切换，请重新登录。": "Das BuckyOS-Konto wurde gewechselt. Bitte melden Sie sich erneut an.",
-  "当前账号无管理权限，请使用此应用的安装者账号登录。": "Dieses Konto hat keine Administratorrechte. Melden Sie sich mit dem Konto an, mit dem die App installiert wurde.",
   "请先登录 BuckyOS，再使用当前账号登录管理台。": "Melden Sie sich zuerst bei BuckyOS und dann mit demselben Konto an der Konsole an.",
   "尝试次数过多，请稍后再登录。": "Zu viele Versuche. Melden Sie sich später erneut an.",
   "无法验证服务端身份，请刷新页面后重试。": "Serveridentität konnte nicht bestätigt werden. Laden Sie die Seite neu und versuchen Sie es erneut.",

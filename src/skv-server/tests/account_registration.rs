@@ -290,10 +290,18 @@ fn assert_startup_error(config: &Path, expected: &str, fixture: &Fixture) {
     let output = run_to_exit(Command::new(BIN).arg("--config").arg(config));
     assert!(!output.status.success());
     let error = String::from_utf8(output.stderr).unwrap();
+    // Only the fixed startup messages may precede the single redacted error.
+    let mut lines = error.lines();
+    let message = lines.next_back().expect("missing startup error");
     assert_eq!(
-        error.trim_end_matches(['\r', '\n']),
-        format!("skv-server: {expected}")
+        message.split_once(" [ERROR] ").map(|(_, text)| text),
+        Some(format!("skv-server: {expected}").as_str())
     );
+    for line in lines {
+        let (_, text) = line.split_once(" [INFO] skv-server: ").expect("unexpected diagnostic");
+        assert!(text == concat!("Starting skv-server ", env!("CARGO_PKG_VERSION"))
+            || text == "Server configuration loaded");
+    }
     assert!(!error.contains(PASSWORD));
     assert!(!error.contains(&fixture.encoded));
     assert!(!error.contains(config.to_str().unwrap()));
@@ -368,7 +376,9 @@ async fn yaml_config_preserves_json_database() {
             .await
             .unwrap();
         assert_eq!(page["entries"].as_array().unwrap().len(), attempt);
-        assert!(fixture.directory.path().join("legacy.json.sqlite3").is_file());
+        assert!(fixture.directory.path().join("users")
+            .join(USER).join("service.sqlite3").is_file());
+        assert!(!fixture.directory.path().join("legacy.json.sqlite3").exists());
     }
 }
 
@@ -517,7 +527,9 @@ async fn signing_key_default_restart() {
         (config.clone(), yaml), (config, old_yaml), (dir.join("second.json"), old_json)
     ] {
         let (_server, address) = start_signing_server(&path, &text).await;
-        check_pair(address, &pair, true).await;
+        check_pair(address, &pair, false).await;
+        let current = login(&client(), address).await;
+        check_pair(address, &current, true).await;
         assert!(std::fs::read(&default).unwrap() == saved);
         assert!(std::fs::read(&legacy).unwrap() == b"invalid legacy file");
     }
@@ -544,12 +556,14 @@ async fn signing_key_inline_and_rotation() {
     std::fs::write(&default, b"broken default file").unwrap();
     let mut json = fixture.config(8080);
     json["account"]["signing_key_path"] = json!(legacy);
-    for (key, accepted) in [(encoded, true), (fixture.encoded.clone(), false)] {
+    for key in [encoded, fixture.encoded.clone()] {
         json["account"]["signing_key"] = json!(key);
         let (_server, addr) = start_signing_server(
             &dir.join("second.json"), &json.to_string().replace("8080", "PORT")
         ).await;
-        check_pair(addr, &pair, accepted).await;
+        check_pair(addr, &pair, false).await;
+        let current = login(&client(), addr).await;
+        check_pair(addr, &current, true).await;
         assert!(std::fs::read(&default).unwrap() == b"broken default file");
         assert!(std::fs::read(&legacy).unwrap() == b"invalid legacy file");
     }

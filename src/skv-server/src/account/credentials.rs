@@ -13,16 +13,10 @@ use zeroize::Zeroizing;
 
 use super::config::{AdminAuthError, check_login_config, dependency_failed};
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
-#[serde(rename_all = "lowercase")]
-enum Subject {
-    Admin,
-}
-
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminIdentity {
-    subject: Subject,
+    subject: String,
     // Supplied only after verification of an instance-bound App session.
     #[serde(skip)]
     operator: Option<Arc<str>>,
@@ -74,12 +68,12 @@ impl AdminIdentity {
     pub(super) const SUBJECT: &'static str = "admin";
 
     pub fn subject(&self) -> &str {
-        self.operator.as_deref().unwrap_or(Self::SUBJECT)
+        self.operator.as_deref().unwrap_or(&self.subject)
     }
 
     pub(super) fn app(operator: Arc<str>) -> Self {
         Self {
-            subject: Subject::Admin,
+            subject: "admin".into(),
             operator: Some(operator),
             nonce: SessionNonce::default(),
             password: None,
@@ -187,6 +181,7 @@ pub(super) struct ConfiguredAccountStore {
     username: Arc<str>,
     real: AdminIdentity,
     dummy: AdminIdentity,
+    others: Arc<std::collections::HashMap<String, ConfiguredAccountStore>>,
 }
 
 impl ConfiguredAccountStore {
@@ -197,14 +192,15 @@ impl ConfiguredAccountStore {
         check_login_config(&username, &password)?;
         Ok(Self {
             username: username.into(),
+            others: Arc::default(),
             real: AdminIdentity {
-                subject: Subject::Admin,
+                subject: "admin".into(),
                 operator: None,
                 nonce: SessionNonce::default(),
                 password: Some(PasswordCheck::new(Some(&password))?),
             },
             dummy: AdminIdentity {
-                subject: Subject::Admin,
+                subject: "admin".into(),
                 operator: None,
                 nonce: SessionNonce::default(),
                 password: Some(PasswordCheck::new(None)?),
@@ -212,16 +208,36 @@ impl ConfiguredAccountStore {
         })
     }
 
+    pub(super) fn configured(config: super::AdminAccountConfig) -> Result<Self, AdminAuthError> {
+        let mut primary = Self::new(config.username, config.password)?;
+        if config.named {
+            primary.real.subject = primary.username.to_string();
+            for item in config.additional {
+                let mut other = Self::new(item.username, item.password)?;
+                other.real.subject = other.username.to_string();
+                Arc::make_mut(&mut primary.others).insert(other.real.subject.clone(), other);
+            }
+        }
+        Ok(primary)
+    }
+
+    pub(super) fn select(&self, name: &str) -> &Self {
+        self.others.get(name).unwrap_or(self)
+    }
+
+    pub(super) fn subject(&self) -> &str { self.real.subject() }
+
     pub(super) fn verify_login(
         &self,
         name: &str,
         digest: &str,
         timestamp: u64,
     ) -> Result<bool, AdminAuthError> {
-        let account = if bool::from(self.username.as_bytes().ct_eq(name.as_bytes())) {
-            &self.real
+        let store = self.select(name);
+        let account = if bool::from(store.username.as_bytes().ct_eq(name.as_bytes())) {
+            &store.real
         } else {
-            &self.dummy
+            &store.dummy
         };
         account.check_password(digest, timestamp.to_string().as_bytes())
     }
@@ -310,10 +326,11 @@ impl AccountStore<AdminIdentity> for ConfiguredAccountStore {
     }
 
     async fn get_account_by_name(&self, name: &str) -> AccountResult<Option<AdminIdentity>> {
-        let account = if bool::from(self.username.as_bytes().ct_eq(name.as_bytes())) {
-            &self.real
+        let store = self.select(name);
+        let account = if bool::from(store.username.as_bytes().ct_eq(name.as_bytes())) {
+            &store.real
         } else {
-            &self.dummy
+            &store.dummy
         };
         Ok(Some(account.clone()))
     }

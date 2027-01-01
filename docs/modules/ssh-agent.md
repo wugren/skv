@@ -44,7 +44,7 @@ docker run --rm "$image" --version
 docker image inspect --format '{{.Id}}' "$image"
 ```
 
-**独立部署**。将 `SKV_DATA` 设为宿主机私有目录的绝对路径，例如 `$HOME/skv-server`。按[服务端启动配置](#独立模式的服务端启动配置)将[配置示例](../../src/skv-server/config.example.yaml)放入该目录，改名为 `config.yaml`，设置独立管理员密码。挂载整个目录以持久化数据库、签发密钥及默认的 `data/vault.skv`。镜像以非 root 用户 `10001:10001` 运行，须允许该用户读写目录和已有数据。若沿用专用非 root 服务账号，可在该账号下添加 `--user "$(id -u):$(id -g)"` 匹配原属主，保持目录私有。
+**独立部署**。将 `SKV_DATA` 设为宿主机私有目录的绝对路径，例如 `$HOME/skv-server`。按[服务端启动配置](#独立模式的服务端启动配置)将[配置示例](../../src/skv-server/config.example.yaml)放入该目录，改名为 `config.yaml`，设置独立管理员密码。挂载整个目录以持久化用户目录、签发密钥和旧版数据。镜像以非 root 用户 `10001:10001` 运行，须允许该用户读写目录和已有数据。若沿用专用非 root 服务账号，可在该账号下添加 `--user "$(id -u):$(id -g)"` 匹配原属主，保持目录私有。
 
 镜像不再提供默认配置参数，必须显式传入 `--config`。镜像内置 `SKV_CONTAINER=1`，服务在容器内绑定所有 IPv4 接口，默认端口为 8080。禁止使用主机网络。只向宿主机回环发布端口，跨机访问请在前面部署 HTTPS 网关。
 
@@ -92,10 +92,20 @@ python scripts/publish_app.py --zone zone.example.com
 
 - App 不传 `--config`。节点按 BuckyOS 的 `src/kernel/node_daemon/src/app_loader.rs` 注入 `BUCKYOS_APP_DID`、`BUCKYOS_APP_ID`、`BUCKYOS_APP_INSTANCE_ID`、`BUCKYOS_OWNER_USER_ID`、`BUCKYOS_APP_TOKEN`、`BUCKYOS_ZONE_CONFIG`、`BUCKYOS_HOST_GATEWAY` 和 `BUCKYOS_DATA_DIR`。实例 ID 必须是 `<app_id>@<安装者>`。混用本地配置、标记不完整、平台初始化失败都停止启动。服务通过受信任的内部网关 3180 端口调用 Verify Hub 和 Control Panel，必须隔离这段 HTTP 链路。禁止在镜像、日志、手工配置中放入运行时令牌。
 - 单个 `www` Web 端点映射容器 HTTP 8080，`scope` 为空字符串，`allow_guest` 为真。确认安装后的网关仍允许访客请求到达应用，否则无 Cookie 的 shim 会被重定向。对外仅开放受信任的 HTTPS 域名，保留 Authorization、Host、Origin、WebSocket 升级和平台的 `/sso_refresh` 路由。用宿主机防火墙或网络策略限制映射端口只供网关访问，尤其要检查 Docker 发布端口的转发规则。从外部网络验证直连失败后再接入真实密钥。
-- 两种 Docker 部署均需绑定支持文件锁的宿主机 ext4 私有目录，确保容器用户（默认 `10001:10001`）可读写该目录及已有数据。容器可写层或其他文件系统可能在首次保存密钥时失败。App 使用实例独占的持久目录，保留 `config.yaml.sqlite3`、`admin-signing.der`、`vault/vault.skv` 和配套文件。升级前停止旧实例并完整备份。回退时用原镜像、原启动参数及对应的目录备份，禁止两个实例共用目录。独立模式和 App 不自动互迁。重启后重新登录并按需解锁。
+- 两种 Docker 部署均需绑定支持文件锁的宿主机 ext4 私有目录，确保容器用户（默认 `10001:10001`）可读写该目录及已有数据。容器可写层或其他文件系统可能在首次保存密钥时失败。App 使用实例独占的持久目录，保留 `users/`、`admin-signing.der`、旧版原件和配套文件。升级前停止旧实例并完整备份。回退时用原镜像、原启动参数及对应的目录备份，禁止两个实例共用目录。独立模式和 App 不自动互迁。重启后重新登录并按需解锁。
 - 匿名访问仅提供登录页、静态资源、登录入口和最小模式信息。`GET /account/auth_config` 返回 `{"mode":"local"}` 或 `{"mode":"buckyos","app_id":"…"}`。只有 App 注册 `POST /account/buckyos_login`，要求 Bearer 用户会话和 `X-SKV-Login-Nonce`（32 字节随机数，无填充 Base64url）。返回 `subject`、`session`、`expires_at`（Unix 秒）、`proof_public_key` 和 `signature`。失败按格式、令牌、授权、限流和上游不可用分别返回 400、401、403、429、503。限流按直连地址每分钟 30 次，同一代理后的用户共享配额。
 - 管理台只在 Zone 的 HTTPS 子域使用平台登录，并只允许该 Zone 的 `https://sys.<zone_host>` 嵌入。首次信任依赖网关可靠分发页面、脚本和 WASM。服务在管理台脚本中提供当前进程证明公钥、Zone 域名和实例摘要，浏览器以它们核对登录响应和内层 TLS。能替换整个页面的网关也能替换信任信息。禁止跨实例缓存或改写资源。
-- App 只授权本 Zone 未受限且有效的实例安装者。服务初始化使用应用断言，用户交换和续期均重新核验用户令牌、目标和当前账号。管理会话最多 300 秒，且不超过上游到期时间。退出清理本页会话，保留平台登录。停用账号不会立即中断已签发的管理会话，平台注销也不保证立即吊销仍有效的平台 JWT。登录不自动初始化或解锁 Vault，签名 API 始终要求独立的客户端凭据。
+- App 允许本 Zone 的实例 Owner 以及获 BuckyOS 应用授权的有效普通用户或管理员登录。服务先核验目标实例、用户会话和当前账号，再查询该实例对实际用户的授权。服务令牌仅用于本实例权限检查。平台无法确认时暂停操作。管理台 JWT 最多 300 秒且不超过平台会话到期时间。退出网页后 BuckyOS 仍保持登录。SSH 签名需独立客户端凭据及已解锁的个人 Vault。
+
+### 多用户和旧版数据升级
+
+独立部署可继续使用一个 `account`，或替换为 `accounts` 数组。每项包含 `username` 和 `password`，用户名唯一且稳定，最多一项提供实例级 `signing_key`。两种写法互斥，重启后生效。变更用户名相当于切换个人目录，禁止将原用户名重新分配给其他人。BuckyOS 不从本地配置读取账号，应用可用范围由平台设置。两种模式的 `admin-signing.der` 均留在实例级，禁止随个人数据导出。
+
+每人独占 `service.sqlite3`、`vault/vault.skv` 和守卫文件，独立部署使用配置文件同级的 `users/<用户名>/`，例如 `users/admin/service.sqlite3` 和 `users/admin/vault/vault.skv`。BuckyOS 使用 `BUCKYOS_DATA_DIR/users/<user_id>/`。用户名按原样保留，文件系统管理者可见。请避开以点开头、以点结尾、含路径分隔符、控制字符或 Windows 非法字符的名字以及保留设备名。不同用户在目标文件系统上必须能区分。必须整体持久挂载。服务器启动时重建客户端凭据索引。策略、审计、签名记录、通知和备份恢复由个人库管理。平台撤权在服务核验时生效，观察到撤权后停用客户端授权并锁库，重新授权后需手动启用。已签发的 SSH 签名无法撤回。
+
+旧实例先停止服务，备份整个数据目录和外置 Vault，确保空间足够容纳新副本。**不迁移试用版哈希目录**。独立模式忽略 `<配置文件>.sqlite3.users/`，其中新增的记录和撤权状态不会同步到新库。若保留了单用户旧库，升级前务必核对其凭据和撤权状态。BuckyOS 若已有不兼容的 `users/`，服务会拒绝启动，须停服备份并将旧目录另存后再使用新布局。独立模式先用原单账号登录完成升级，再切换到多账号配置。BuckyOS 下仅原 Owner 登录触发旧库升级。其他用户先登录只会获得空库。升级在临时目录核验数据库及加密文件后发布，保留原文件，原口令解锁后原有效客户端凭据仍可用。严禁用旧程序同时访问原件。识别到归属冲突、损坏或不支持的结构时停止升级，排查前不要删除用户目录、注册标记、旧库或守卫。回滚前停写，保全新增数据，核对吊销和停用状态，再恢复同一时刻的程序、配置及所有数据。
+
+普通退出不会主动锁库。使用“锁定并退出”或 `POST /api/admin/v1/vault/lock` 可锁定本人库，等待超过 5 秒返回 202 并在后台继续清理。重启服务后需重新登录和解锁。新旧管理台不可混用。
 
 ### 管理台使用
 
@@ -115,9 +125,9 @@ python scripts/publish_app.py --zone zone.example.com
 
 `alarm` 提供统一异步发送接口、飞书/Lark、企业微信和 SMTP 适配器，以及基于可信设备上下文的独立规则决策；签名与管理员登录通知复用其通道管理与 `AlarmTargets::Selected` 分发。内置加载器随管理器启动注册，扩展通道在启动前通过各自的静态 `register()` 注册。装配方为一个逻辑数据库打开一个管理器，SQLite 恢复多实例配置与启停状态。通道以唯一名称为标识（去除首尾空白后非空、不超过 128 字节、无控制字符、不含 `/` 或 `\`、不为 `.` 或 `..`）；`skv_alarm_service_v1` 使用名称主键，旧 `id` 表结构和旧环境变量引用配置不迁移、不兼容并拒绝加载；旧记录需删除或重建告警通道数据后按新格式创建，混合版本下旧版本无法加载新直填配置，回滚需清理旧/新告警通道记录或恢复数据库备份；既有仅含 `webhook` 的飞书/Lark 直填配置继续有效、无需迁移。Webhook 通道在 `config.webhook` 明文保存完整 HTTPS URL 并按对应平台端点规则校验；飞书/Lark 额外支持在 `config.secret` 明文保存可选签名密钥（去除首尾空白后非空、不超过 256 字节、无控制字符），存在时每次发送/试发使用当前 Unix 秒级时间戳 `timestamp` 计算 `sign = Base64(HMAC-SHA256(key = "{timestamp}\n{secret}", message = ""))` 并写入请求体（文本消息字段不变），省略 `secret` 时请求体与既有实现一致，既有仅含 `webhook` 的飞书/Lark 配置无需迁移；企业微信 Webhook 仅以 URL 中的 `key` 作为凭据，不支持额外签名密钥。邮件通道在 `config` 明文保存 `host`、`port`、`from`、`recipients`、`username`、`password`，直接用于 SMTP 认证。飞书/Lark 使用与该适配器兼容的自定义文本机器人配置，邮件使用隐式 TLS 465 或强制 STARTTLS。管理端通过 `admin_api` 提供通道创建、摘要列表、启停和试发；签名通知与管理员登录通知已接入。通知设置存储规则：密钥侧设置按 `key_id` 保存在服务 SQLite 的 `skv_key_notification_v1`（`notify_on_sign`、`notify_channels` JSON 数组）；管理员登录通知为 `skv_admin_login_notification_v1` 单例（`notify_on_login`、`notify_channels`）；缺少记录时按关闭/空列表读取。通道名称按 `ChannelName` 规则校验并去重，最多 128 个；开启通知时至少选择一个当前存在的通道，未知通道返回 400；仅向所选且当前启用的通道发送，暂停通道跳过。
 
-独立模式下，`skv_server` 导出 `HyperHttpServer` 和 `HttpServerConfig`。服务入口在共享实例上调用 `account::register_with_login_listener`，无监听需求的调用方仍可使用 `account::register`；两种入口都执行同一套摘要登录、服务端证明和验签刷新契约。`POST /account/login` 使用 `user_name`、`timestamp`、`password`、`login_nonce`：`login_nonce` 为 32 字节安全随机数的无填充 Base64url；`password` 为 64 位小写十六进制最终摘要 `hex_lower(SHA-256(D || ASCII(decimal(timestamp))))`，其中内层 `D = SHA-256(UTF8(管理员密码))` 由服务端启动时从配置口令生成并只保存在零化内存。服务端用自身 Unix 整秒先拒绝未来时间戳，再要求 `0 <= now - timestamp <= 30`（恰好 30 秒有效）；同一进程内同一管理员和时间戳只允许一次正确验证通过，错误摘要不占位，容量不足拒绝新登录，重启清空记录。旧客户端、缺失或非法随机数、明文密码、毫秒时间戳以及过期或重复请求均不签发令牌。成功响应 `result` 仍含 `session` 和 `refresh_session`，并增加 `proof_public_key` 和 `server_proof`：证明以 `D` 为 IKM、`login_nonce` 原始字节为 salt、`ASCII("skv-login-v1/server-proof")` 为 info 经 HKDF-SHA-256 得到 32 字节密钥 `K`，再对 `F("skv-login-v1", user_name, timestamp, login_nonce, SHA-256(session), SHA-256(refresh_session), proof_public_key)` 做 HMAC-SHA-256；所有二进制字段统一使用无填充规范 Base64url，`F` 为各字段加 2 字节大端长度前缀后按顺序拼接（字符串取 UTF-8，整数取规范十进制 ASCII，密钥、摘要和随机数取解码后的原始字节）。`proof_public_key` 是当前进程独立随机生成的 ECDSA P-256 未压缩公钥（65 字节），独立于管理员 JWT Ed25519 密钥和 SSH 密钥，重启换钥。`POST /account/refresh_session` 保留原 Bearer 刷新令牌，必须额外携带 `X-SKV-Refresh-Nonce`（新的 32 字节随机数 Base64url）；成功响应增加 `result.refresh_signature`，为同一证明私钥对 `F("skv-refresh-v1", refresh_nonce, SHA-256(old_refresh), SHA-256(new_session), SHA-256(returned_refresh))` 的 ECDSA P-256/SHA-256 签名（64 字节大端 `r||s`）。管理台验证登录证明后才采用令牌并固定公钥，刷新只用该公钥验签，失败即清空会话要求重新登录。登录与刷新响应仍使用 HTTP 200 的 `err`/`msg`/`result` 信封，业务错误码沿用库约定且不返回令牌。账号查询要求有效业务 JWT。登录与按请求体查询账号的 JSON 上限为 64 KiB，登录限流优先采用 `X-Real-IP`，并在读请求体前检查限额。
+独立模式下，`skv_server` 导出 `HyperHttpServer` 和 `HttpServerConfig`。服务入口在共享实例上调用 `account::register_with_login_listener`，无监听需求的调用方仍可使用 `account::register`；两种入口都执行同一套摘要登录、服务端证明和验签刷新契约。`POST /account/login` 使用 `user_name`、`timestamp`、`password`、`login_nonce`：`login_nonce` 为 32 字节安全随机数的无填充 Base64url；`password` 为 64 位小写十六进制最终摘要 `hex_lower(SHA-256(D || ASCII(decimal(timestamp))))`，其中内层 `D = SHA-256(UTF8(管理员密码))` 由服务端启动时从配置口令生成并只保存在零化内存。服务端用自身 Unix 整秒先拒绝未来时间戳，再要求 `0 <= now - timestamp <= 30`（恰好 30 秒有效）；同一进程内同一管理员和时间戳只允许一次正确验证通过，错误摘要不占位，容量不足拒绝新登录，重启清空记录。旧客户端、缺失或非法随机数、明文密码、毫秒时间戳以及过期或重复请求均不签发令牌。成功响应 `result` 仍含 `session` 和 `refresh_session`，并增加 `proof_public_key` 和 `server_proof`：证明以 `D` 为 IKM、`login_nonce` 原始字节为 salt、`ASCII("skv-login-v1/server-proof")` 为 info 经 HKDF-SHA-256 得到 32 字节密钥 `K`，再对 `F("skv-login-v1", user_name, timestamp, login_nonce, SHA-256(session), SHA-256(refresh_session), proof_public_key)` 做 HMAC-SHA-256；所有二进制字段统一使用无填充规范 Base64url，`F` 为各字段加 2 字节大端长度前缀后按顺序拼接（字符串取 UTF-8，整数取规范十进制 ASCII，密钥、摘要和随机数取解码后的原始字节）。`proof_public_key` 是当前进程独立随机生成的 ECDSA P-256 未压缩公钥（65 字节），独立于管理员 JWT Ed25519 密钥和 SSH 密钥，重启换钥。`POST /account/refresh_session` 保留原 Bearer 刷新令牌，必须额外携带 `X-SKV-Refresh-Nonce`（新的 32 字节随机数 Base64url）；成功响应增加 `result.refresh_signature`，为同一证明私钥对 `F("skv-refresh-v1", refresh_nonce, SHA-256(old_refresh), SHA-256(new_session), SHA-256(returned_refresh))` 的 ECDSA P-256/SHA-256 签名（64 字节大端 `r||s`）。管理台验证登录证明后才采用令牌并固定公钥，刷新只用该公钥验签，失败即清空会话要求重新登录。个人库初始化或升级失败时登录返回 HTTP 503。其余登录与刷新响应使用 HTTP 200 的 `err`/`msg`/`result` 信封，业务错误码沿用库约定且不返回令牌。账号查询要求有效业务 JWT。登录与按请求体查询账号的 JSON 上限为 64 KiB，登录限流优先采用 `X-Real-IP`，并在读请求体前检查限额。
 
-独立模式的账号端点使用库的原生响应，成功和账号错误均为 HTTP 200。客户端读取 `err` 字段，值为 0 表示成功，超额时返回 `TooManyRequests` 对应的错误码。登录和按请求体查询账号的 JSON 上限为 64 KiB。
+独立模式的登录接口在个人存储可用时使用库的原生响应，成功和账号错误均为 HTTP 200。客户端读取 `err` 字段，值为 0 表示成功，超额时返回 `TooManyRequests` 对应的错误码。登录和按请求体查询账号的 JSON 上限为 64 KiB。
 
 ### 独立模式的服务端启动配置
 
@@ -127,9 +137,9 @@ python scripts/publish_app.py --zone zone.example.com
 
 将 [YAML 示例](../../src/skv-server/config.example.yaml) 复制到只有服务账号可读写的目录，例如 `config.yaml`。替换管理员密码占位符。用 `skv-server --config config.yaml` 启动。示例中的密钥库保留可选路径与可选的 KDF 内存配置，口令不写入配置。
 
-配置文件上限为 64 KiB。建议使用 UTF-8 YAML，口令、路径和十六进制字符串建议加引号。按内容读取，原 JSON 文件可继续使用，管理接口仍使用 JSON。**已有部署可保留原配置文件路径**，即使将内容改成 YAML 也可沿用原数据库。将 `config.json` 改名为 `config.yaml` 会让服务使用 `config.yaml.sqlite3`，不会自动迁移 `config.json.sqlite3` 中的数据。
+配置文件上限为 64 KiB。建议使用 UTF-8 YAML，口令、路径和十六进制字符串建议加引号。按内容读取，原 JSON 文件可继续使用，管理接口仍使用 JSON。**已有部署可保留原配置文件路径**，即使将内容改成 YAML 也可沿用原数据库。每个实例使用独立的配置目录。`users/` 绑定首次启动的配置文件名，改名或换用同目录其他配置会被拒绝。旧单用户库仍按原配置文件名追加 `.sqlite3` 查找。
 
-启动配置的 `account` 对象需要 `username`、`password`，`login_rate_limit` 对象需要正数 `window_seconds`、`max_attempts`。`port` 缺省为 `8080`。顶层可选 `environment`、`region` 字符串仅用于概览展示：去除首尾空白后空串视为缺失，非空时最长 64 字符且不得含控制字符，否则启动失败。可选 `vault` 对象包含可选 `path` 与可选 `kdf`。`path` 缺省为当前工作目录下的 `data/vault.skv`，相对路径按进程工作目录解释。`kdf.memory_mib` 控制新建密钥库与新导出备份的 Argon2id 内存成本，缺省 62 MiB（`m_cost = 63,488` KiB），允许 1..1024 MiB，`t=4`、`p=4` 固定；非法值按 `invalid server configuration` 启动失败，发生在创建数据库与密钥库之前。打开既有密钥库或导入既有备份时按文件头记录的 `salt/m_cost/p_cost/t_cost` 参数派生，并在分配派生内存前完成规范格式、1..1024 MiB 范围与固定 `t/p` 校验，因此兼容旧 1 GiB 文件且不改写文件、不要求迁移。启动阶段不读取口令、不创建目录或密钥库文件，口令通过管理员安全通道提交解锁，且只保存在进程内存中，服务重启后重新锁定。已移除 `vault.passphrase`、`vault.mode` 与 `client_credentials` 配置项，仍包含这些字段的旧配置按未知字段启动失败，不自动迁移。配置及账号初始化成功后，程序默认绑定 `127.0.0.1`，容器中设置 `SKV_CONTAINER=1` 时绑定 `0.0.0.0`。密钥库未解锁或未初始化时管理认证与其他管理页面仍可用，密钥与备份恢复接口返回 HTTP 423 及当前状态；在支持的文件系统上首次真正保存（创建密钥或恢复导入）时才创建父目录与密钥库文件。配置错误不会创建、重置或覆盖密钥库。部署侧 HTTPS、Vault 和 SSH 签名属于各自的服务边界。
+单账号启动配置的 `account` 对象需要 `username`、`password`，`login_rate_limit` 对象需要正数 `window_seconds`、`max_attempts`。`port` 缺省为 `8080`。顶层可选 `environment`、`region` 字符串仅用于概览展示：去除首尾空白后空串视为缺失，非空时最长 64 字符且不得含控制字符，否则启动失败。可选 `vault` 对象包含可选 `path` 与可选 `kdf`。`path` 仅用于定位旧版 Vault，缺省为当前工作目录下的 `data/vault.skv`，相对路径按进程工作目录解释。`kdf.memory_mib` 控制新建密钥库与新导出备份的 Argon2id 内存成本，缺省 62 MiB（`m_cost = 63,488` KiB），允许 1..1024 MiB，`t=4`、`p=4` 固定；非法值按 `invalid server configuration` 启动失败，发生在创建数据库与密钥库之前。打开既有密钥库或导入既有备份时按文件头记录的 `salt/m_cost/p_cost/t_cost` 参数派生，并在分配派生内存前完成规范格式、1..1024 MiB 范围与固定 `t/p` 校验，因此兼容旧 1 GiB 文件且不改写文件、不要求迁移。启动阶段会打开个人数据根目录，不读取 Vault 口令，不创建 Vault 文件，口令通过管理员安全通道提交解锁，且只保存在进程内存中，服务重启后重新锁定。已移除 `vault.passphrase`、`vault.mode` 与 `client_credentials` 配置项，仍包含这些字段的旧配置按未知字段启动失败，不自动迁移。配置及账号初始化成功后，程序默认绑定 `127.0.0.1`，容器中设置 `SKV_CONTAINER=1` 时绑定 `0.0.0.0`。密钥库未解锁或未初始化时管理认证与其他管理页面仍可用，密钥与备份恢复接口返回 HTTP 423 及当前状态；在支持的文件系统上首次真正保存（创建密钥或恢复导入）时才创建父目录与密钥库文件。配置错误不会创建、重置或覆盖密钥库。部署侧 HTTPS、Vault 和 SSH 签名属于各自的服务边界。
 
 #### 管理员 JWT 签名密钥
 
@@ -141,11 +151,11 @@ python scripts/publish_app.py --zone zone.example.com
 
 ### 服务存储与管理员登录审计
 
-`main` 为每个服务实例创建一个 `ServiceStorage`，数据库文件名为配置文件路径追加 `.sqlite3`。配置和数据库应置于仅服务用户可读写的目录中。旧的 `.audit.sqlite3` 和其他独立库不自动迁移或删除。先由凭据模块检查空库及全库版本（当前凭据 schema 为 v2；v1 及未知版本按不支持拒绝，不迁移、不覆盖），再用同一个 `SqlitePool` 依次初始化审计、诊断和告警存储。数据库不兼容时禁止重置。其他模块通过装配层获取已初始化的 `Arc<AuditLog>`，无需自己打开审计库。写审计前应先结束自身写事务并释放连接。
+`main` 为每个用户创建一个 `ServiceStorage`，数据库文件为个人目录中的 `service.sqlite3`。配置和数据库应置于仅服务用户可读写的目录中。旧的 `.audit.sqlite3` 和其他独立库不自动迁移或删除。先由凭据模块检查空库及全库版本（当前凭据 schema 为 v2；v1 及未知版本按不支持拒绝，不迁移、不覆盖），再用同一个 `SqlitePool` 依次初始化审计、诊断和告警存储。数据库不兼容时禁止重置。其他模块通过装配层获取已初始化的 `Arc<AuditLog>`，无需自己打开审计库。写审计前应先结束自身写事务并释放连接。
 
-`account` 通过 `LoginEventListener` 通知一次登录结果。监听器实现须使用 `#[async_trait::async_trait]` 和 `async fn on_login`。成功操作人为已验证的管理员主体，失败（含限流、无效请求及签发失败）记为 `unknown`。审计来源只取直连对端，持久化时脱敏为网段。刷新和账号查询不发登录通知。
+`account` 通过 `LoginEventListener` 通知一次登录结果。监听器实现须使用 `#[async_trait::async_trait]` 和 `async fn on_login`。成功操作人为已验证的管理员主体，无法验证身份的登录失败仅记入实例诊断，不写入任一用户的个人库。审计来源只取直连对端，持久化时脱敏为网段。刷新和账号查询不发登录通知。
 
-登录监听器直接等待共享审计对象的 `record`，上限为 500 毫秒。正常写入在登录响应之前完成。数据库初始化失败时保留账号服务并在后台重试初始化。审计未就绪、写入失败或超时会产生脱敏诊断，不改变登录结果，不缓存或重放事件。超时并不能确定 SQLite 是否已经提交。
+登录监听器直接等待共享审计对象的 `record`，上限为 500 毫秒。正常写入在登录响应之前完成。个人库初始化失败时拒绝该用户登录，修复后重新登录。审计未就绪、写入失败或超时会产生脱敏诊断，不改变登录结果，不缓存或重放事件。超时并不能确定 SQLite 是否已经提交。
 
 `GET /api/admin/v1/audit-events` 要求唯一的管理员 Bearer 访问令牌。必填 `limit`（1 至 200），可选 `actor` 和 `action` 精确匹配审计编码（如 `admin:admin`、`admin_login_failed`），可选 `before_seq` 为正整数。JSON 返回按写入序号倒序排列的 `entries`，每项含 `recorded_at_ms`、`actor`、`action`、`object`、`source`。下一页使用返回的 `next_before_seq`，末页为 null。参数无效返回 400，认证无效返回 401，审计不可用返回 503。
 

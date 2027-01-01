@@ -1,4 +1,12 @@
 export default {
+  "锁定并退出": "Bloquear y salir",
+  "仅退出管理台，保持 Agent 可用": "Salir y mantener el Agent activo",
+  "已停止接受新请求，正在清理密钥。": "Solicitudes bloqueadas. Limpiando claves de memoria…",
+  "个人数据初始化或升级失败，请检查服务存储。": "Error al preparar datos. Revise el almacenamiento.",
+  "当前账号没有此应用的访问权限。": "La cuenta no tiene acceso a esta aplicación.",
+  "使用获授权的 BuckyOS 账号登录。退出管理台不退出 BuckyOS。": "Use una cuenta autorizada. La sesión de BuckyOS seguirá activa.",
+
+
   "语言": "Idioma",
   "跟随浏览器": "Usar idioma del navegador",
   "使用 BuckyOS 账号登录管理台。": "Inicie sesión en la consola con su cuenta de BuckyOS.",
@@ -17,7 +25,6 @@ export default {
   "正在检查…": "Comprobando…",
   "使用服务端配置的管理员账号登录。": "Inicie sesión con la cuenta de administrador configurada en el servidor.",
   "会话仅在本页有效。刷新或关闭页面后需重新登录。": "La sesión solo es válida en esta página. Si la actualiza o la cierra, deberá volver a iniciar sesión.",
-  "仅此应用的安装者可登录。退出管理台后，BuckyOS 账号仍保持登录。": "Solo quien instaló la aplicación puede iniciar sesión. Al salir de la consola, la sesión de BuckyOS seguirá abierta.",
   "正在验证当前 BuckyOS 账号…": "Verificando la cuenta actual de BuckyOS…",
   "当前页面不是安全上下文，缺少 WebCrypto（crypto.subtle），已拒绝提交凭据。请通过 HTTPS 或 http://127.0.0.1 访问。": "Esta página no está en un contexto seguro y WebCrypto (crypto.subtle) no está disponible. Se ha bloqueado el envío de credenciales. Acceda mediante HTTPS o http://127.0.0.1.",
   "编码无效": "Codificación no válida",
@@ -29,7 +36,6 @@ export default {
   "请通过 BuckyOS 提供的 HTTPS 应用地址打开管理台。": "Abra la consola desde la dirección HTTPS de la aplicación proporcionada por BuckyOS.",
   "BuckyOS 认证服务暂不可用，请稍后重试。": "El servicio de autenticación de BuckyOS no está disponible temporalmente. Inténtelo más tarde.",
   "BuckyOS 账号已切换，请重新登录。": "La cuenta de BuckyOS ha cambiado. Vuelva a iniciar sesión.",
-  "当前账号无管理权限，请使用此应用的安装者账号登录。": "La cuenta actual no tiene permisos de administración. Inicie sesión con la cuenta que instaló la aplicación.",
   "请先登录 BuckyOS，再使用当前账号登录管理台。": "Inicie sesión primero en BuckyOS y luego en la consola con la misma cuenta.",
   "尝试次数过多，请稍后再登录。": "Demasiados intentos. Vuelva a iniciar sesión más tarde.",
   "无法验证服务端身份，请刷新页面后重试。": "No se pudo verificar la identidad del servidor. Actualice la página y vuelva a intentarlo.",

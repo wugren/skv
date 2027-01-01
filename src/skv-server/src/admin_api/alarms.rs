@@ -5,8 +5,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use sfo_http::{
     errors::HttpResult,
-    http_server::{HttpServer, Request},
-    hyper_server::{HyperHttpServer, HyperRequest, HyperResponse},
+    http_server::{Request},
+    hyper_server::{HyperRequest, HyperResponse},
 };
 use skv_server::account::{AdminAuthenticator, AdminIdentity};
 use tokio::time::timeout;
@@ -473,57 +473,35 @@ async fn test_all(
     }))
 }
 
-pub(super) fn register(
-    server: &mut HyperHttpServer,
-    auth: Arc<AdminAuthenticator>,
-    storage: Arc<ServiceStorage>,
-) {
+pub(super) fn register(server: &mut super::Routes) {
     let channels_route = "/api/admin/v1/alarms/channels";
     let detail_route = "/api/admin/v1/alarms/channels/:name";
     let test_route = "/api/admin/v1/alarms/channels/:name/test";
     let test_all_route = "/api/admin/v1/alarms/test";
 
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(channels_route, Method::GET, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(list(request, &auth, &storage).await) }
+        server.serve(channels_route, Method::GET, move |request, auth, user| {
+            async move { respond(list(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(channels_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(create(request, &auth, &storage).await) }
+        server.serve(channels_route, Method::POST, move |request, auth, user| {
+            async move { respond(create(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(detail_route, Method::PATCH, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(toggle(request, &auth, &storage).await) }
+        server.serve(detail_route, Method::PATCH, move |request, auth, user| {
+            async move { respond(toggle(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(test_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(test_one(request, &auth, &storage).await) }
+        server.serve(test_route, Method::POST, move |request, auth, user| {
+            async move { respond(test_one(request, &auth, &user.storage).await) }
         });
     }
     {
-        server.serve(test_all_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(test_all(request, &auth, &storage).await) }
+        server.serve(test_all_route, Method::POST, move |request, auth, user| {
+            async move { respond(test_all(request, &auth, &user.storage).await) }
         });
     }
 }

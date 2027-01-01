@@ -92,6 +92,13 @@ impl VaultSession {
         }
     }
 
+    /// The caller holds the user's exclusive operation permit.
+    pub(crate) fn lock(&self) {
+        let _unlock = self.unlock.lock().unwrap_or_else(|e| e.into_inner());
+        let store = self.store.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(store);
+    }
+
     pub(crate) fn path(&self) -> &Path {
         &self.path
     }

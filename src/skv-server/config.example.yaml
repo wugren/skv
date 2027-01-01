@@ -1,6 +1,8 @@
 # 先复制到只有服务账号可读写的目录，替换占位符后启动。
 # 启动命令：skv-server --config config.yaml
-# 数据库路径为配置文件路径追加 .sqlite3，已有部署请保留原配置路径。
+# 每个账号的 SQLite 与 Vault 位于配置文件同级的 users/<用户名>/，每个实例使用独立目录。
+# 不导入旧哈希目录。升级前核对旧单用户库的凭据和撤权状态。
+# 升级旧版时保留原配置路径，先以原单账号登录完成迁移，再添加其他账号。
 # 相对路径以启动进程的工作目录为准。含特殊字符的字符串请加引号。
 port: 8080
 environment: 'development'
@@ -13,13 +15,20 @@ account:
   # 固定密钥可填 openssl genpkey -algorithm ED25519 输出的正文，去掉首尾标记及换行。
   # signing_key: '<Ed25519 PKCS#8 DER 的单行 Base64>'
 
+# 多账号部署时删掉上方单账号段，取消下面三行的注释并设置不同密码。
+# 用户名是个人数据的标识，不能重新分配。所有账号共用实例的管理会话签发密钥。
+# accounts:
+#   - {username: 'alice', password: '<替换为 Alice 的密码>'}
+#   - {username: 'bob', password: '<替换为 Bob 的密码>'}
+
 login_rate_limit:
   window_seconds: 60
   max_attempts: 5
 
-# 可选。省略时使用当前工作目录下的 data/vault.skv。
+# 可选。path 仅用于定位旧版 Vault，默认取当前工作目录下的 data/vault.skv。
+# 新版 Vault 使用各自个人目录中的 vault/vault.skv。
 # 密钥库口令不写入配置，启动后通过管理员接口提供口令解锁；
-# 指定位置没有密钥库文件时不预先创建，首次保存时才创建并要求已输入口令。
+# 首次保存密钥时才创建个人 Vault 文件。
 # vault:
 #   path: './data/vault.skv'
 #   # 可选。新建密钥库与新导出备份的 Argon2id 内存成本，单位 MiB，默认 62，范围 1..1024。

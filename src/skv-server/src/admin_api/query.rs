@@ -1,11 +1,10 @@
-use std::sync::Arc;
 
 use http::{Method, StatusCode};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sfo_http::{
-    http_server::{HttpServer, Request},
-    hyper_server::{HyperHttpServer, HyperRequest},
+    http_server::{Request},
+    hyper_server::{HyperRequest},
 };
 use skv_server::account::AdminAuthenticator;
 
@@ -72,10 +71,8 @@ async fn query(
     Ok(json!({"entries": entries, "next_before_seq": page.next_before_seq}))
 }
 
-pub(super) fn register(server: &mut HyperHttpServer, auth: Arc<AdminAuthenticator>, audit: SharedAudit) {
-    server.serve("/api/admin/v1/audit-events", Method::GET, move |request| {
-        let auth = auth.clone();
-        let audit = audit.clone();
-        async move { super::response(query(request, &auth, &audit).await) }
+pub(super) fn register(server: &mut super::Routes) {
+    server.serve("/api/admin/v1/audit-events", Method::GET, move |request, auth, user| {
+        async move { super::response(query(request, &auth, &user.storage.audit).await) }
     });
 }

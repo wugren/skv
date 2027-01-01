@@ -14,6 +14,10 @@ pub struct AdminAccountConfig {
     pub(super) signing_key: Option<Zeroizing<String>>,
     #[serde(skip)]
     pub(super) default_key_path: Option<PathBuf>,
+    #[serde(skip)]
+    pub(super) additional: Vec<AdminAccountConfig>,
+    #[serde(skip)]
+    pub(super) named: bool,
 }
 
 // Only omission enables the default. Explicit null must not silently switch keys.
@@ -24,6 +28,33 @@ fn inline_key<'de, D: serde::Deserializer<'de>>(
 }
 
 impl AdminAccountConfig {
+    /// Multi-user servers publish one signing authority. Account names are stable local IDs.
+    pub fn named_accounts(mut accounts: Vec<Self>, path: &Path) -> Result<Self, AdminAuthError> {
+        let mut names = std::collections::HashSet::new();
+        for account in &accounts {
+            let name = &account.username;
+            check_login_config(name, &account.password)?;
+            if name.trim() != name || name.len() > 128 || name.chars().any(char::is_control)
+                || !names.insert(name.as_str()) {
+                return Err(AdminAuthError::InvalidConfig);
+            }
+        }
+        let mut first = accounts.pop().ok_or(AdminAuthError::InvalidConfig)?;
+        for account in &mut accounts {
+            if let Some(value) = account.signing_key.take() {
+                if first.signing_key.is_some() { return Err(AdminAuthError::InvalidConfig); }
+                first.signing_key = Some(value);
+            }
+        }
+        first.additional = accounts;
+        first.named = true;
+        Ok(first.with_config_path(path))
+    }
+
+    pub fn usernames(&self) -> impl Iterator<Item=&str> {
+        std::iter::once(self.username.as_str()).chain(self.additional.iter().map(|a| a.username.as_str()))
+    }
+
     /// Allow a missing inline key to use admin-signing.der beside this server config.
     pub fn with_config_path(mut self, path: &Path) -> Self {
         self.default_key_path = path.parent().map(|dir| dir.join("admin-signing.der"));

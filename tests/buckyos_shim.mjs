@@ -31,7 +31,7 @@ function publicBlob(key) {
 
 // The caller supplies an unlocked disposable Vault. Only the setup and
 // revocation requests use its management session. The shim gets no cookies.
-export async function testShim({ baseUrl, session, dir }) {
+export async function testShim({ baseUrl, session, dir, fixture }) {
   assert.equal(process.platform, 'win32', 'the named pipe test needs Windows');
   assert.ok(existsSync(shim), 'missing native debug shim');
   const api = new URL('/api/admin/v1/', baseUrl);
@@ -46,11 +46,11 @@ export async function testShim({ baseUrl, session, dir }) {
 
   const id = randomBytes(8).toString('hex');
   const create = comment => admin('keys', { algorithm: 'ssh-ed25519', comment });
-  const key = await create('allowed-' + id);
+  const key = fixture?.key ?? await create('allowed-' + id);
   const other = await create('excluded-' + id);
   const allowed = publicBlob(key);
   const excluded = publicBlob(other);
-  const issued = await admin('client-credentials', {
+  const issued = fixture?.issued ?? await admin('client-credentials', {
     label: 'synthetic-shim-' + id, environment: 'development',
     scopes: ['sign', 'list_keys'], allowed_keys: [key.key_id],
   });

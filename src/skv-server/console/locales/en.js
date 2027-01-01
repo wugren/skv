@@ -1,4 +1,12 @@
 export default {
+  "锁定并退出": "Lock and sign out",
+  "仅退出管理台，保持 Agent 可用": "Sign out and keep the Agent available",
+  "已停止接受新请求，正在清理密钥。": "New requests blocked. Clearing keys from memory…",
+  "个人数据初始化或升级失败，请检查服务存储。": "Personal data setup or upgrade failed. Check server storage.",
+  "当前账号没有此应用的访问权限。": "This account cannot access this app.",
+  "使用获授权的 BuckyOS 账号登录。退出管理台不退出 BuckyOS。": "Use an authorized BuckyOS account. Signing out here keeps BuckyOS signed in.",
+
+
   "语言": "Language",
   "跟随浏览器": "Follow browser",
   "使用 BuckyOS 账号登录管理台。": "Sign in to the console with your BuckyOS account.",
@@ -17,7 +25,6 @@ export default {
   "正在检查…": "Checking…",
   "使用服务端配置的管理员账号登录。": "Sign in with the administrator account configured on the server.",
   "会话仅在本页有效。刷新或关闭页面后需重新登录。": "This session is valid only on this page. If you refresh or close it, you’ll need to sign in again.",
-  "仅此应用的安装者可登录。退出管理台后，BuckyOS 账号仍保持登录。": "Only the user who installed this app can sign in. Signing out of the console keeps you signed in to BuckyOS.",
   "正在验证当前 BuckyOS 账号…": "Verifying the current BuckyOS account…",
   "当前页面不是安全上下文，缺少 WebCrypto（crypto.subtle），已拒绝提交凭据。请通过 HTTPS 或 http://127.0.0.1 访问。": "Credentials were not sent. This page is outside a secure context and WebCrypto (crypto.subtle) is unavailable. Open it via HTTPS or http://127.0.0.1.",
   "编码无效": "Invalid encoding",
@@ -29,7 +36,6 @@ export default {
   "请通过 BuckyOS 提供的 HTTPS 应用地址打开管理台。": "Open the console using the HTTPS app URL provided by BuckyOS.",
   "BuckyOS 认证服务暂不可用，请稍后重试。": "The BuckyOS authentication service is temporarily unavailable. Try again later.",
   "BuckyOS 账号已切换，请重新登录。": "The BuckyOS account has changed. Sign in again.",
-  "当前账号无管理权限，请使用此应用的安装者账号登录。": "This account lacks administrator privileges. Sign in with the account that installed the app.",
   "请先登录 BuckyOS，再使用当前账号登录管理台。": "Sign in to BuckyOS first, then use your current account to sign in to the console.",
   "尝试次数过多，请稍后再登录。": "Too many attempts. Try signing in again later.",
   "无法验证服务端身份，请刷新页面后重试。": "Could not verify the server’s identity. Refresh the page and try again.",

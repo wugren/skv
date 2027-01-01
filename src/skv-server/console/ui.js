@@ -187,7 +187,7 @@ export let newPassphraseRule;
 onLocale(() => {
   unavailable = t("BuckyOS 认证服务暂不可用，请稍后重试。");
   switched = t("BuckyOS 账号已切换，请重新登录。");
-  denied = t("当前账号无管理权限，请使用此应用的安装者账号登录。");
+  denied = t("当前账号没有此应用的访问权限。");
   expired = t("会话已失效，请重新登录。");
   newPassphraseRule = t("口令至少 10 个字符，须包含大写字母 A–Z、小写字母 a–z、数字 0–9 和 ASCII 标点（如 ! 或 @）。空格不算标点。");
   stateNames = {locked: t("已锁定"), uninitialized: t("未初始化"), unlocked: t("已解锁")};
@@ -269,11 +269,13 @@ async function platformIdentity(previous, epoch) {
       identity.zone_host !== skvTrust.zone_host) throw new Error(denied);
   if (typeof token !== 'string' || !token) throw new Error(unavailable);
   const claims = sdk.parseSessionTokenClaims(token);
-  const instance = appId + '@' + subject;
+  const owner = claims?.app_owner_user_id;
+  if (typeof owner !== 'string' || !owner) throw new Error(denied);
+  const instance = appId + '@' + owner;
   const instanceHash = await sha256(encoder.encode(instance));
   if (claims?.iss !== 'verify-hub' || claims.token_use !== 'session' || claims.principal_kind !== 'user' ||
       claims.external || claims.target_kind !== 'app' || claims.appid !== appId || claims.sub !== subject ||
-      claims.app_owner_user_id !== subject || claims.app_instance_id !== instance ||
+      claims.app_instance_id !== instance ||
       b64url(instanceHash) !== skvTrust.instance_hash) throw new Error(denied);
   if (!Number.isSafeInteger(claims.exp) || claims.exp * 1000 <= Date.now()) throw new Error(expired);
   return {token, subject, instanceHash, exp: claims.exp};
@@ -286,6 +288,7 @@ async function exchangeBuckyOS(previous, epoch) {
   const {status, data} = await request('/account/buckyos_login', 'POST', token, undefined, true, {
     'X-SKV-Login-Nonce': b64url(nonce),
   });
+  if (status === 503 && data?.error === 'storage') throw new Error(t("个人数据初始化或升级失败，请检查服务存储。"));
   if (status !== 200) throw ssoError(status);
   const {session: access, expires_at: until} = data;
   if (data.subject !== subject || typeof access !== 'string' || !access ||
@@ -324,6 +327,7 @@ async function account(action, token, body, extraHeaders = {}) {
   const {data, status} = await request('/account/' + action,
     action === 'get_account_info' ? 'GET' : 'POST', token, body, true, extraHeaders);
   // sfo-account 0.2.2 reports business failures in an HTTP 200 envelope.
+  if (status === 503 && data?.error === 'storage') throw new Error(t("个人数据初始化或升级失败，请检查服务存储。"));
   if (status === 429 || data?.err === 11) throw new Error(t("尝试次数过多，请稍后再登录。"));
   if (status !== 200 || data?.err !== 0 || !data.result) {
     throw new Error(action === 'login'
@@ -536,6 +540,7 @@ export async function api(path, {method = 'GET', body} = {}) {
     check();
   }
   const {status, data} = result;
+  if (status === 403 && skvTrust && data?.error === 'Forbidden') invalidate(denied);
   if (status >= 200 && status < 300) return data;
   if (status === 401) {
     logout();

@@ -2161,3 +2161,18 @@ async fn integration_t019_sign_and_keys_logging_regression() {
         assert!(page.entries.is_empty(), "action={action:?}");
     }
 }
+
+#[test]
+fn multi_user_binding_limit() {
+    let grant = GrantKey {
+        ak_id: AkId([1; 16]), client_id: ClientId([2; 16]), revision: 1, expires_at: None,
+    };
+    let store = BindingStore::new();
+    for n in 0..4096u32 {
+        store.create(&grant, n.to_be_bytes().to_vec(), vec![9], 1000).unwrap();
+    }
+    assert!(matches!(store.create(&grant, vec![7], vec![9], 1000), Err(BindingError::Unavailable)));
+    let other = BindingStore::new();
+    assert!(other.create(&grant, vec![7], vec![9], 1000).is_ok());
+    assert!(store.create(&grant, vec![7], vec![9], 1300).is_ok());
+}

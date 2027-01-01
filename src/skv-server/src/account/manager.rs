@@ -49,14 +49,17 @@ impl AdminAccountManager {
             .to_pkcs8_pem(Default::default())
             .map_err(|_| AdminAuthError::InvalidSigningKey)?;
         let proof = ProofKey::generate()?;
-        let credentials = ConfiguredAccountStore::new(config.username, config.password)?;
+        // Bind named sessions to this running configuration. Removed users cannot
+        // present tokens issued before a restart, even with the same DER key.
+        let suffix = if config.named { b64url_encode(&sha256(&proof.public_bytes())) } else { String::new() };
+        let credentials = ConfiguredAccountStore::configured(config)?;
         let session_config = SessionConfig::default()
             .session_expires_in(Duration::from_secs(15 * 60))
             .refresh_expires_in(Duration::from_secs(7 * 86_400))
             // The library compares whole remaining seconds with a strict '<'.
             .refresh_threshold(Duration::from_secs(86_401))
-            .session_sub(ACCESS_SUB)
-            .refresh_sub(REFRESH_SUB);
+            .session_sub(format!("{ACCESS_SUB}{suffix}"))
+            .refresh_sub(format!("{REFRESH_SUB}{suffix}"));
         let workers = Arc::new(PasswordWorkers::new());
         let inner = DefaultAccountManager::new_eddsa_with_login_verifier_and_session_config(
             credentials.clone(),
@@ -98,7 +101,7 @@ impl AdminAccountManager {
         }
         match self
             .replay
-            .reserve(timestamp, now_secs, Instant::now())
+            .reserve_for(user, timestamp, now_secs, Instant::now())
         {
             Reservation::Reserved => {}
             Reservation::Reused => return Err(invalid_credentials()),
@@ -120,7 +123,8 @@ impl AdminAccountManager {
         }
         let (session, refresh_session) = result.map_err(signing_failure)?;
         super::events::mark_success(AdminIdentity::SUBJECT);
-        let inner = Zeroizing::new(*self.credentials.real_inner());
+        let selected = self.credentials.select(user);
+        let inner = Zeroizing::new(*selected.real_inner());
         let key = hkdf_sha256(inner.as_slice(), nonce, b"skv-login-v1/server-proof");
         let public = self.proof.public_bytes();
         let session_hash = sha256(session.as_bytes());
@@ -136,6 +140,7 @@ impl AdminAccountManager {
         ]);
         let proof = hmac_sha256(key.as_slice(), &message);
         Ok(ContractLogin {
+            actor: selected.subject().into(),
             session,
             refresh_session,
             proof_public_key: b64url_encode(&public),
@@ -175,6 +180,8 @@ impl AdminAccountManager {
 
 #[derive(Serialize)]
 pub(crate) struct ContractLogin {
+    #[serde(skip)]
+    pub(super) actor: String,
     pub(crate) session: String,
     pub(crate) refresh_session: String,
     pub(crate) proof_public_key: String,
@@ -206,7 +213,7 @@ pub(super) enum Reservation {
 
 pub(super) struct LoginReplayGuard {
     max_entries: usize,
-    entries: Mutex<Vec<(u64, Instant)>>,
+    entries: Mutex<Vec<(String, u64, Instant)>>,
 }
 
 impl LoginReplayGuard {
@@ -217,8 +224,14 @@ impl LoginReplayGuard {
         }
     }
 
-    pub(super) fn reserve(
+    #[cfg(test)]
+    pub(super) fn reserve(&self, timestamp: u64, now_secs: u64, now_instant: Instant) -> Reservation {
+        self.reserve_for("", timestamp, now_secs, now_instant)
+    }
+
+    fn reserve_for(
         &self,
+        user: &str,
         timestamp: u64,
         now_secs: u64,
         now_instant: Instant,
@@ -227,8 +240,8 @@ impl LoginReplayGuard {
             .entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        entries.retain(|(_, expires)| *expires > now_instant);
-        if entries.iter().any(|(used, _)| *used == timestamp) {
+        entries.retain(|(_, _, expires)| *expires > now_instant);
+        if entries.iter().any(|(name, used, _)| name == user && *used == timestamp) {
             return Reservation::Reused;
         }
         if entries.len() >= self.max_entries {
@@ -237,7 +250,7 @@ impl LoginReplayGuard {
         let remaining = timestamp
             .saturating_add(LOGIN_WINDOW_SECS)
             .saturating_sub(now_secs);
-        entries.push((timestamp, now_instant + Duration::from_secs(remaining + 1)));
+        entries.push((user.to_owned(), timestamp, now_instant + Duration::from_secs(remaining + 1)));
         Reservation::Reserved
     }
 }

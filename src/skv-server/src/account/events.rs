@@ -16,6 +16,7 @@ pub enum LoginOutcome {
 
 #[async_trait::async_trait]
 pub trait LoginEventListener: Send + Sync + 'static {
+    async fn prepare_login(&self, _subject: &str, _source: Option<IpAddr>) -> bool { true }
     /// Called once before returning the native response. Bound any I/O waits.
     async fn on_login(&self, event: LoginEvent);
 }

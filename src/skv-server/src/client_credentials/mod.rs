@@ -27,11 +27,15 @@ use tokio::sync::Mutex;
 const MAX_RANDOM_ATTEMPTS: usize = 4;
 type Clock = dyn Fn() -> Result<i64> + Send + Sync;
 
+pub(crate) async fn validate_snapshot(db: &mut sqlx::SqliteConnection) -> Result<()> {
+    storage::require_schema(db).await
+}
+
 pub(crate) async fn initialize_schema(pool: &SqlitePool) -> Result<()> {
     storage::initialize(pool).await
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct AuthenticatedCredential {
     instance: Arc<()>,
     ak_id: AkId,

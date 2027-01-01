@@ -110,6 +110,42 @@ pub(super) fn prepare_parent(path: &Path) -> Result<()> {
     platform::prepare(parent_of(path)?)
 }
 
+/// Copy an opaque, quiescent Vault with its original recovery intent. Use
+/// the platform file backend so Windows ACLs survive the layout upgrade.
+pub(crate) fn snapshot(source: &Path, dest: &Path) -> Result<()> {
+    let from = AtomicVaultStorage::open(source)?;
+    prepare_parent(dest)?;
+    let to = AtomicVaultStorage::open(dest)?;
+    to.require_new()?;
+    let intent = from.read(INTENT, INTENT_SIZE)?;
+    let [guard, vault] = from.current()?;
+    if intent.is_none() && (guard.is_none() || vault.is_none()) {
+        return Err(KeyError::RecoveryRequired);
+    }
+    for (name, content) in [(TARGETS[0].0, guard), (TARGETS[1].0, vault), (INTENT, intent)] {
+        if let Some(bytes) = content { to.write_new(name, &bytes)?; }
+    }
+    for (_, stage) in TARGETS {
+        if let Some(bytes) = from.read(stage, MAX_FILE)? { to.write_new(stage, &bytes)?; }
+    }
+    to.sync_directory()
+}
+
+pub(crate) fn private_dir(path: &Path) -> Result<()> {
+    platform::prepare(path)?;
+    #[cfg(not(target_os="linux"))]
+    platform::directory(path)?;
+    #[cfg(target_os="linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let meta = path.symlink_metadata()?;
+        if !meta.is_dir() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+            return Err(KeyError::InvalidInput);
+        }
+    }
+    Ok(())
+}
+
 impl AtomicVaultStorage {
     pub(super) fn open(path: &Path) -> Result<Self> {
         let directory = platform::directory(parent_of(path)?)?;

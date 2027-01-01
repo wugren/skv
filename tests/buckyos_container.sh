@@ -134,7 +134,7 @@ class Hub(http.server.BaseHTTPRequestHandler):
         assert self.path == "/kapi/verify-hub" and len(request["sys"]) == 1
         if request["method"] == "login_by_jwt":
             assert request["params"] == dict(type="jwt", jwt="fixture-only", target=target)
-            result = {"session_token": token}
+            result = {"session_token": token, "refresh_token": "fixture-refresh"}
         else:
             assert request["method"] == "verify_token"
             assert request["params"] == dict(session_token=token, expected_target=target)
@@ -164,6 +164,7 @@ start --network "container:$holder" -v "$work/app:/data" \
     -e 'BUCKYOS_ZONE_CONFIG={"zone_document":"{\"id\":\"did:web:zone.test\",\"hostname\":\"zone.test\"}"}' \
     "$digest"
 check_mode '{"mode":"buckyos","app_id":"skv.skvtest.bns.did"}'
-test -s "$work/app/config.yaml.sqlite3"
+test -s "$work/app/users/.instance"
+test ! -e "$work/app/config.yaml.sqlite3"
 test -s "$work/app/admin-signing.der"
 test ! -e "$work/app/vault/vault.skv"

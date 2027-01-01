@@ -11,8 +11,7 @@ use zeroize::Zeroizing;
 
 use super::keys::private::Operation;
 use crate::{
-    key_management::{LocalSecret, VaultSession, VaultUnlockOperation},
-    storage::ServiceStorage,
+    key_management::{LocalSecret, VaultUnlockOperation},
 };
 
 #[derive(Clone)]
@@ -24,15 +23,13 @@ pub(crate) struct Channel {
 #[derive(Clone)]
 struct Operations {
     auth: Arc<AdminAuthenticator>,
-    storage: Arc<ServiceStorage>,
-    vault: Arc<VaultSession>,
+    users: Arc<crate::users::Users>,
 }
 
 impl Channel {
     pub(super) fn new(
         auth: Arc<AdminAuthenticator>,
-        storage: Arc<ServiceStorage>,
-        vault: Arc<VaultSession>,
+        users: Arc<crate::users::Users>,
     ) -> Result<Self, AdminAuthError> {
         let signer = auth.clone();
         let server = Server::new(
@@ -40,7 +37,7 @@ impl Channel {
             move |message| signer.sign_proof(message),
             Limits::default(),
         ).map_err(|_| AdminAuthError::Unavailable)?;
-        Ok(Self { server, operations: Operations { auth, storage, vault } })
+        Ok(Self { server, operations: Operations { auth, users } })
     }
 
     pub(crate) async fn serve(self, ws: WebSocketStream<TcpStream>) {
@@ -92,7 +89,8 @@ impl Handler for Operations {
             return Err(failure(401));
         }
         let bearer = Zeroizing::new(format!("Bearer {token}"));
-        self.identity(&bearer).await?;
+        let identity = self.identity(&bearer).await?;
+        self.users.access(identity.subject()).await.map_err(|e|failure(e.as_u16()))?;
         Ok(bearer)
     }
 
@@ -121,7 +119,11 @@ impl Handler for Operations {
             return failure(400);
         }
         let secret = LocalSecret::new(std::mem::take(&mut *text).into_bytes());
-        json_result(super::vault::submit(identity, &self.storage, &self.vault, operation, secret).await)
+        let Ok(_slot)=self.users.kdf_slots.try_acquire() else {return failure(429)};
+        let access=match self.users.access(identity.subject()).await {
+            Ok(access)=>access, Err(status)=>return failure(status.as_u16()),
+        };
+        json_result(super::vault::submit(identity, &access.user.storage, &access.user.vault, operation, secret).await)
     }
 
     async fn authorize_transfer(
@@ -131,7 +133,8 @@ impl Handler for Operations {
         meta: usize,
         bytes: usize,
     ) -> Result<Grant, Response> {
-        self.identity(session).await?;
+        let identity=self.identity(session).await?;
+        self.users.access(identity.subject()).await.map_err(|e|failure(e.as_u16()))?;
         match op {
             "vault.backup.v2" if meta > 0 && bytes == 0 => Ok(Grant::Backup(session.clone())),
             "vault.restore" if meta > 0 && bytes > 0 => Ok(Grant::Restore(session.clone())),
@@ -153,8 +156,20 @@ impl Handler for Operations {
         bytes: Zeroizing<Vec<u8>>,
     ) -> TransferResponse {
         use TransferResponse::{Bytes, Json};
+        let session = match &grant {
+            Grant::Backup(s) | Grant::Restore(s) | Grant::Private(_,s) => s,
+            Grant::Unlock(..) => return Json(failure(403)),
+        };
+        let Ok(_slot)=self.users.kdf_slots.try_acquire() else {return Json(failure(429))};
+        let identity=match self.identity(session).await {
+            Ok(id)=>id, Err(error)=>return Json(error),
+        };
+        let access=match self.users.access(identity.subject()).await {
+            Ok(access)=>access, Err(status)=>return Json(failure(status.as_u16())),
+        };
+        let user=access.user.clone();
         if let Grant::Private(operation, session) = grant {
-            let request = match operation.confirm(&self.vault, meta, bytes).await {
+            let request = match operation.confirm(&user.vault, meta, bytes).await {
                 Ok(request) => request,
                 Err(error) => return Json(json_result(Err(error))),
             };
@@ -163,12 +178,13 @@ impl Handler for Operations {
                 Ok(identity) => identity,
                 Err(error) => return Json(error),
             };
-            return request.execute(self.vault.clone(), &self.storage.audit, &identity)
+            if let Err(status) = self.users.recheck(&access).await { return Json(failure(status.as_u16())); }
+            return request.execute(user.vault.clone(), &user.storage.audit, &identity)
                 .await.unwrap_or_else(|error| Json(json_result(Err(error))));
         }
         match grant {
             Grant::Backup(session) => {
-                let confirmed = match super::vault::confirm_backup(&self.vault, meta).await {
+                let confirmed = match super::vault::confirm_backup(&user.vault, meta).await {
                     Ok(confirmed) => confirmed,
                     Err(error) => return Json(json_result(Err(error))),
                 };
@@ -176,7 +192,8 @@ impl Handler for Operations {
                     Ok(identity) => identity,
                     Err(error) => return Json(error),
                 };
-                match super::vault::backup(identity, &self.storage, &self.vault, confirmed).await {
+                if let Err(status) = self.users.recheck(&access).await { return Json(failure(status.as_u16())); }
+                match super::vault::backup(identity, &user.storage, &user.vault, confirmed).await {
                     Ok(package) => Bytes(package),
                     Err(error) => Json(json_result(Err(error))),
                 }
@@ -192,8 +209,9 @@ impl Handler for Operations {
                     Ok(identity) => identity,
                     Err(error) => return Json(error),
                 };
+                if let Err(status) = self.users.recheck(&access).await { return Json(failure(status.as_u16())); }
                 Json(json_result(super::vault::restore(
-                    identity, &self.storage, &self.vault, secret, bytes,
+                    identity, &user.storage, &user.vault, secret, bytes,
                 ).await))
             }
             Grant::Unlock(..) | Grant::Private(..) => Json(failure(403)),

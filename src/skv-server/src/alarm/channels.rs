@@ -194,15 +194,28 @@ impl DeliveryIo for NetworkIo {
         config: &SmtpConfig,
         message: Message,
     ) -> Result<(), AlarmSendError> {
-        let builder = if config.port == 465 {
-            AsyncSmtpTransport::<Tokio1Executor>::relay(&config.host)
+        // Pin the checked address so a second DNS lookup cannot redirect SMTP
+        // into a private network. TLS still verifies the configured host name.
+        use lettre::transport::smtp::client::{Tls, TlsParameters};
+        let address = tokio::net::lookup_host((config.host.as_str(), config.port))
+            .await.map_err(|_| AlarmSendError::Transport)?
+            .find(|addr| match addr.ip().to_canonical() {
+                std::net::IpAddr::V4(ip) => !(ip.is_private() || ip.is_link_local()
+                    || ip.is_loopback() || ip.is_unspecified() || ip.is_multicast()
+                    || ip.octets()[0] == 0 || ip.octets()[0] >= 240
+                    || (ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]))),
+                std::net::IpAddr::V6(ip) => ip.segments()[0] & 0xe000 == 0x2000,
+            }).ok_or(AlarmSendError::InvalidConfiguration)?;
+        let params = TlsParameters::new(config.host.clone()).map_err(|_| AlarmSendError::InvalidConfiguration)?;
+        let tls = if config.port == 465 {
+            Tls::Wrapper(params)
         } else {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&config.host)
+            Tls::Required(params)
         };
         let credentials =
             Credentials::new(config.username.clone(), config.password.clone());
-        let transport = builder
-            .map_err(|_| AlarmSendError::InvalidConfiguration)?
+        let transport = AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(address.ip().to_string())
+            .tls(tls)
             .port(config.port)
             .timeout(Some(NETWORK_TIMEOUT))
             .credentials(credentials)

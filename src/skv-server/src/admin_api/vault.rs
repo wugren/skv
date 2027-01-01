@@ -5,8 +5,7 @@ use zeroize::Zeroizing;
 use serde_json::{Value, json};
 use sfo_http::{
     errors::HttpResult,
-    http_server::HttpServer,
-    hyper_server::{HyperHttpServer, HyperRequest, HyperResponse},
+    hyper_server::{HyperRequest, HyperResponse},
 };
 use skv_server::account::{AdminAuthenticator, AdminIdentity};
 use tokio::time::timeout;
@@ -259,14 +258,8 @@ pub(super) async fn restore(
     Ok(json!({"restored": restored, "key_ids": key_ids}))
 }
 
-pub(super) fn register(
-    server: &mut HyperHttpServer,
-    auth: Arc<AdminAuthenticator>,
-    vault: Arc<VaultSession>,
-) {
-    server.serve(STATE_ROUTE, Method::GET, move |request| {
-        let auth = auth.clone();
-        let vault = vault.clone();
-        async move { respond(state(request, &auth, &vault).await) }
+pub(super) fn register(server: &mut super::Routes) {
+    server.serve(STATE_ROUTE, Method::GET, move |request, auth, user| {
+        async move { respond(state(request, &auth, &user.vault).await) }
     });
 }

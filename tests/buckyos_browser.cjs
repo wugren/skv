@@ -44,7 +44,7 @@ module.exports = async function testBrowser({origin, mode, token, claims, identi
     };
     const admin = async () => {
       await page.locator('#exit').waitFor();
-      assert.equal(await page.locator('#who').textContent(), app ? identity.user_id : 'admin');
+      assert.equal(await page.locator('#who').textContent(), identity.user_id);
     };
     const start = () => page.goto(origin + '/#keys');
     const submit = () => page.locator('#login .abtn').press('Enter');
@@ -70,7 +70,7 @@ module.exports = async function testBrowser({origin, mode, token, claims, identi
       await loginError(/暂不可用/);
       status = 403;
       await submit();
-      await loginError(/无管理权限/);
+      await loginError(/没有此应用/);
       status = 200;
     }
     const login = app && page.waitForResponse(origin + '/account/buckyos_login');
@@ -143,6 +143,19 @@ module.exports = async function testBrowser({origin, mode, token, claims, identi
       await page.locator('#exit').click();
       await page.locator('#user').waitFor();
       assert.equal(await page.locator('#password').inputValue(), '');
+      const language = page.locator('[data-language]');
+      await language.selectOption({index:2});
+      await language.selectOption({index:0});
+      await page.locator('#user').fill('bob');
+      await page.locator('#password').fill('bob-local-password-062');
+      await page.locator('#password').press('Enter');
+      await page.locator('#exit').waitFor();
+      assert.equal(await page.locator('#who').textContent(),'bob');
+      assert.equal(await state(),'uninitialized');
+      assert.equal(await page.locator('[data-detail]').count(),0);
+      await page.locator('#lock-exit').press('Enter');
+      await page.locator('#user').waitFor();
+      assert.equal(await page.locator('#password').inputValue(), '');
       return;
     }
 
@@ -181,7 +194,7 @@ module.exports = async function testBrowser({origin, mode, token, claims, identi
       switched = change;
       status = change ? 200 : 403;
       await assert.rejects(state);
-      await loginError(change ? /切换/ : /无管理权限/);
+      await loginError(change ? /切换/ : /没有此应用/);
       switched = false;
       status = 200;
     }
@@ -217,7 +230,7 @@ module.exports = async function testBrowser({origin, mode, token, claims, identi
       assert.ok(body !== fault);
       await page.route(origin + '/console/ui.js', route => route.fulfill({contentType: 'text/javascript', body}));
       await page.goto(origin + '/?fault');
-      await loginError(missing ? /应用地址|服务端身份/ : /无管理权限/);
+      await loginError(missing ? /应用地址|服务端身份/ : /没有此应用/);
       await page.unroute(origin + '/console/ui.js');
     }
     assert.equal(sockets.length, oldSockets);

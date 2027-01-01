@@ -90,6 +90,11 @@ impl BindingStore {
         Ok(id)
     }
 
+    pub(crate) fn clear(&self) -> Result<(), BindingError> {
+        self.lock()?.clear();
+        Ok(())
+    }
+
     pub(crate) fn create(
         &self,
         grant: &GrantKey,

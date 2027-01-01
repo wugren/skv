@@ -5,8 +5,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sfo_http::{
     errors::HttpResult,
-    http_server::{HttpServer, Request},
-    hyper_server::{HyperHttpServer, HyperRequest, HyperResponse},
+    http_server::{Request},
+    hyper_server::{HyperRequest, HyperResponse},
 };
 use skv_server::account::{AdminAuthenticator, AdminIdentity};
 use tokio::time::timeout;
@@ -196,28 +196,16 @@ async fn patch_admin_login(
     Ok(setting_json(&setting))
 }
 
-pub(super) fn register(
-    server: &mut HyperHttpServer,
-    auth: std::sync::Arc<AdminAuthenticator>,
-    storage: std::sync::Arc<ServiceStorage>,
-) {
+pub(super) fn register(server: &mut super::Routes) {
     let route = "/api/admin/v1/alarms/admin-login-notification";
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(route, Method::GET, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(get_admin_login(request, &auth, &storage).await) }
+        server.serve(route, Method::GET, move |request, auth, user| {
+            async move { respond(get_admin_login(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(route, Method::PATCH, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(patch_admin_login(request, &auth, &storage).await) }
+        server.serve(route, Method::PATCH, move |request, auth, user| {
+            async move { respond(patch_admin_login(request, &auth, &user.storage).await) }
         });
     }
 }

@@ -1,5 +1,5 @@
 import { applyLocalLanguage, languages, onLocale, t } from './i18n.js';
-import { authConfig, login, loginBuckyOS, logout, leaveView, esc } from './ui.js';
+import { api, toast, authConfig, login, loginBuckyOS, logout, leaveView, esc } from './ui.js';
 import { overview, logs, audit } from './reports.js';
 import { keys } from './keys.js';
 import { clients } from './clients.js';
@@ -81,7 +81,7 @@ onLocale(() => {
   for (const [node, property, source] of shell) node[property] = t(source);
   document.title = t("SKV · 服务端管理台");
   if (mode === 'buckyos') {
-    byId('auth-note').textContent = t("仅此应用的安装者可登录。退出管理台后，BuckyOS 账号仍保持登录。");
+    byId('auth-note').textContent = t("使用获授权的 BuckyOS 账号登录。退出管理台不退出 BuckyOS。");
     byId('auth-hint').textContent = t("正在验证当前 BuckyOS 账号…");
     submit.textContent = t("正在登录…");
   }
@@ -185,6 +185,20 @@ byId('refresh').onclick = () => {
   if (filters) filters.requestSubmit();
   else route();
 };
+byId('lock-exit').onclick = async () => {
+  const id = attempt;
+  const button = byId('lock-exit');
+  button.disabled = true;
+  try {
+    const data = await api('/vault/lock', {method: 'POST'});
+    if (attempt !== id) return;
+    signOut(data.state === 'locking' ? t("已停止接受新请求，正在清理密钥。") : t("已锁定"));
+  } catch (error) {
+    if (attempt === id) toast(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
 byId('exit').onclick = () => signOut(t("已退出当前页面。"));
 byId('reveal').onclick = () => reveal(password.type === 'password');
 async function signIn() {
@@ -205,7 +219,7 @@ async function signIn() {
       }
       byId('platform-login').href = config.loginURL;
       byId('platform-login').hidden = false;
-      byId('auth-note').textContent = t("仅此应用的安装者可登录。退出管理台后，BuckyOS 账号仍保持登录。");
+      byId('auth-note').textContent = t("使用获授权的 BuckyOS 账号登录。退出管理台不退出 BuckyOS。");
     }
     if (mode === 'buckyos') byId('auth-hint').textContent = t("正在验证当前 BuckyOS 账号…");
     const subject = mode === 'buckyos' ? await loginBuckyOS() : await login(byId('user').value, password.value);

@@ -35,7 +35,7 @@ const MAX_SIGN_DATA: usize = 1024 * 1024;
 const MAX_BINDING_ID: usize = 128;
 const MAX_KEY_OR_SIGNATURE_BLOB: usize = 16 * 1024;
 
-struct AgentService {
+pub(crate) struct AgentService {
     storage: Arc<ServiceStorage>,
     vault: Arc<VaultSession>,
     bindings: BindingStore,
@@ -372,7 +372,12 @@ async fn bindings_inner(
     }))
 }
 
-async fn sign_handler(request: HyperRequest, service: Arc<AgentService>) -> HyperResponse {
+struct SigningAccess {
+    users: Arc<crate::users::Users>,
+    access: Arc<crate::users::Access>,
+}
+
+async fn sign_handler(request: HyperRequest, service: Arc<AgentService>, context: SigningAccess) -> HyperResponse {
     let ip = source_ip(&request);
     let grant = match authenticate(&request, &service, ip).await {
         Ok(grant) => grant,
@@ -385,7 +390,7 @@ async fn sign_handler(request: HyperRequest, service: Arc<AgentService>) -> Hype
         label: grant.label().to_owned(),
         notify: grant.notify().clone(),
     };
-    let (result, event) = sign_inner(request, &service, &grant, ip, started).await;
+    let (result, event) = sign_inner(request, &service, &grant, ip, started, context).await;
     if let Some(event) = event {
         if let Ok((_, occurred_at_ms)) = now() {
             let facts = SignNotificationFacts {
@@ -491,9 +496,10 @@ async fn sign_inner(
     grant: &AuthenticatedCredential,
     ip: Option<std::net::IpAddr>,
     started: Instant,
+    context: SigningAccess,
 ) -> (Result<Value, http::AgentFailure>, Option<SignNotificationEvent>) {
     let mut event = SignNotificationEvent::new();
-    let result = sign_attempt(request, service, grant, ip, started, &mut event).await;
+    let result = sign_attempt(request, service, grant, ip, started, context, &mut event).await;
     if result.is_ok() {
         event.outcome = Outcome::Success;
         event.reason_code = None;
@@ -507,6 +513,7 @@ async fn sign_attempt(
     grant: &AuthenticatedCredential,
     ip: Option<std::net::IpAddr>,
     started: Instant,
+    context: SigningAccess,
     event: &mut SignNotificationEvent,
 ) -> Result<Value, http::AgentFailure> {
     let credential_object = AuditObject::Credential(grant.ak_id());
@@ -721,6 +728,11 @@ async fn sign_attempt(
         )
         .await);
     }
+    context.users.recheck(&context.access).await.map_err(|status| match status.as_u16() {
+        403 => http::AgentFailure::Denied,
+        423 => http::AgentFailure::VaultLocked,
+        _ => http::AgentFailure::Unavailable,
+    })?;
     let manager = service.credentials().await?;
     if manager.check_sign_access(grant, key_id).is_err() {
         return Err(sign_denied(
@@ -790,8 +802,16 @@ async fn sign_attempt(
     };
 
     let vault = service.vault.clone();
+    let access = context.access.clone();
+    let current = grant.clone();
     let signed = tokio::task::spawn_blocking(move || {
-        vault.with_store(|store| store.sign(key_id, sign_algorithm, &data))
+        vault.with_store(|store| {
+            let manager = access.user.storage.initialized_credentials().ok_or(KeyError::VaultBusy)?;
+            if !access.valid() || manager.check_sign_access(&current, key_id).is_err() {
+                return Err(KeyError::Conflict);
+            }
+            store.sign(key_id, sign_algorithm, &data)
+        })
     })
     .await
     .map_err(|_| http::AgentFailure::Unavailable)?;
@@ -882,35 +902,65 @@ async fn sign_attempt(
     }
     Ok(json!({ "signature_blob": http::b64url(&signature.0) }))
 }
-pub(crate) fn register(
-    server: &mut HyperHttpServer,
-    storage: Arc<ServiceStorage>,
-    vault: Arc<VaultSession>,
-) {
-    let service = Arc::new(AgentService {
-        storage,
-        vault,
-        bindings: BindingStore::new(),
-    });
-    {
-        let service = service.clone();
-        server.serve(KEYS_ROUTE, Method::GET, move |request| {
-            let service = service.clone();
-            async move { Ok(keys_handler(request, service).await) }
-        });
+impl AgentService {
+    pub(crate) fn new(storage: Arc<ServiceStorage>, vault: Arc<VaultSession>) -> Arc<Self> {
+        Arc::new(Self {
+            storage,
+            vault,
+            bindings: BindingStore::new(),
+        })
     }
-    {
-        let service = service.clone();
-        server.serve(BINDINGS_ROUTE, Method::POST, move |request| {
-            let service = service.clone();
-            async move { Ok(bindings_handler(request, service).await) }
-        });
+
+    pub(crate) fn invalidate(&self) -> Result<(), ::http::StatusCode> {
+        self.bindings
+            .clear()
+            .map_err(|_| ::http::StatusCode::SERVICE_UNAVAILABLE)
     }
-    {
-        let service = service.clone();
-        server.serve(SIGN_ROUTE, Method::POST, move |request| {
-            let service = service.clone();
-            async move { Ok(sign_handler(request, service).await) }
+}
+
+pub(crate) fn register(server: &mut HyperHttpServer, users: Arc<crate::users::Users>) {
+    for (route, method) in [
+        (KEYS_ROUTE, Method::GET),
+        (BINDINGS_ROUTE, Method::POST),
+        (SIGN_ROUTE, Method::POST),
+    ] {
+        let users = users.clone();
+        server.serve(route, method, move |request| {
+            let users = users.clone();
+            async move {
+                use http::AgentFailure;
+                let id = http::parse_bearer(&request)
+                    .ok()
+                    .and_then(|key| client_credentials::parse_token(&key).ok().map(|(id, _)| id));
+                let access = match users.agent(id).await {
+                    Ok(access) => access,
+                    Err(status) => {
+                        return Ok(match status.as_u16() {
+                            401 => AgentFailure::AuthFailed,
+                            403 => AgentFailure::Denied,
+                            423 => AgentFailure::VaultLocked,
+                            _ => AgentFailure::Unavailable,
+                        }
+                        .into_response());
+                    }
+                };
+                let service = access.user.agent.clone();
+                Ok(match route {
+                    KEYS_ROUTE => keys_handler(request, service).await,
+                    BINDINGS_ROUTE => bindings_handler(request, service).await,
+                    _ => {
+                        sign_handler(
+                            request,
+                            service,
+                            SigningAccess {
+                                users,
+                                access: Arc::new(access),
+                            },
+                        )
+                        .await
+                    }
+                })
+            }
         });
     }
 }

@@ -9,8 +9,8 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sfo_http::{
     errors::HttpResult,
-    http_server::{HttpServer, Request},
-    hyper_server::{HyperHttpServer, HyperRequest, HyperResponse},
+    http_server::{Request},
+    hyper_server::{HyperRequest, HyperResponse},
 };
 use skv_server::account::{AdminAuthenticator, AdminIdentity};
 use tokio::time::timeout;
@@ -488,10 +488,47 @@ async fn detail(
     ))
 }
 
+async fn verify_keys(
+    vault: &Arc<VaultSession>,
+    keys: &BTreeSet<KeyId>,
+    storage: &ServiceStorage,
+    identity: &AdminIdentity,
+) -> Result<(), Failure> {
+    if keys.is_empty() {
+        return Ok(());
+    }
+    let vault = vault.clone();
+    let ids = keys.clone();
+    let missing = tokio::task::spawn_blocking(move || {
+        vault.with_store(|store| {
+            let available: BTreeSet<_> = store.list_keys()?.into_iter().map(|key| key.id).collect();
+            Ok(ids.difference(&available).next().copied())
+        })
+    })
+    .await
+    .map_err(|_| failure(StatusCode::SERVICE_UNAVAILABLE))?
+    .map_err(|error| match error {
+        VaultAccessError::Locked(_) => failure(StatusCode::LOCKED),
+        _ => failure(StatusCode::SERVICE_UNAVAILABLE),
+    })?;
+    if let Some(key) = missing {
+        record_audit(
+            &storage.audit,
+            identity,
+            AuditAction::AuthorizationDenied,
+            AuditObject::Key(key),
+        )
+        .await;
+        return Err(failure(StatusCode::NOT_FOUND));
+    }
+    Ok(())
+}
+
 async fn issue(
     mut request: HyperRequest,
     auth: &AdminAuthenticator,
     storage: &Arc<ServiceStorage>,
+    vault: &Arc<VaultSession>,
 ) -> Result<Value, Failure> {
     let identity = super::authenticate(&request, auth)
         .await
@@ -532,6 +569,7 @@ async fn issue(
         .into_iter()
         .map(|text| KeyId::parse_hex(&text).map_err(|_| failure(StatusCode::BAD_REQUEST)))
         .collect::<Result<BTreeSet<_>, _>>()?;
+    verify_keys(vault, &allowed_keys, storage, &identity).await?;
     let allowed_cidrs = body
         .allowed_cidrs
         .unwrap_or_default()
@@ -609,6 +647,7 @@ async fn edit(
     mut request: HyperRequest,
     auth: &AdminAuthenticator,
     storage: &Arc<ServiceStorage>,
+    vault: &Arc<VaultSession>,
 ) -> Result<Value, Failure> {
     let identity = super::authenticate(&request, auth)
         .await
@@ -673,6 +712,7 @@ async fn edit(
                 .collect::<Result<BTreeSet<_>, _>>()?,
         ),
     };
+    if let Some(keys) = &allowed_keys { verify_keys(vault, keys, storage, &identity).await?; }
     let allowed_cidrs = match body.allowed_cidrs {
         None => None,
         Some(None) => return Err(failure(StatusCode::BAD_REQUEST)),
@@ -932,12 +972,7 @@ async fn remove(
     Ok(json!({"deleted": true, "ak_id": id.to_hex()}))
 }
 
-pub(super) fn register(
-    server: &mut HyperHttpServer,
-    auth: Arc<AdminAuthenticator>,
-    storage: Arc<ServiceStorage>,
-    vault: Arc<VaultSession>,
-) {
+pub(super) fn register(server: &mut super::Routes) {
     let list_route = "/api/admin/v1/client-credentials";
     let detail_route = "/api/admin/v1/client-credentials/:ak_id";
     let grant_route = "/api/admin/v1/client-credentials/:ak_id/allowed-keys";
@@ -947,93 +982,53 @@ pub(super) fn register(
     let revoke_route = "/api/admin/v1/client-credentials/:ak_id/revoke";
 
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(list_route, Method::GET, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(list(request, &auth, &storage).await) }
+        server.serve(list_route, Method::GET, move |request, auth, user| {
+            async move { respond(list(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(list_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(issue(request, &auth, &storage).await) }
+        server.serve(list_route, Method::POST, move |request, auth, user| {
+            async move { respond(issue(request, &auth, &user.storage, &user.vault).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(detail_route, Method::GET, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(detail(request, &auth, &storage).await) }
+        server.serve(detail_route, Method::GET, move |request, auth, user| {
+            async move { respond(detail(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(detail_route, Method::PATCH, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(edit(request, &auth, &storage).await) }
+        server.serve(detail_route, Method::PATCH, move |request, auth, user| {
+            async move { respond(edit(request, &auth, &user.storage, &user.vault).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(detail_route, Method::DELETE, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(remove(request, &auth, &storage).await) }
+        server.serve(detail_route, Method::DELETE, move |request, auth, user| {
+            async move { respond(remove(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(grant_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            let vault = vault.clone();
-            async move { respond(add_allowed_key(request, &auth, &storage, vault).await) }
+        server.serve(grant_route, Method::POST, move |request, auth, user| {
+            async move { respond(add_allowed_key(request, &auth, &user.storage, user.vault.clone()).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(enable_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(enable(request, &auth, &storage).await) }
+        server.serve(enable_route, Method::POST, move |request, auth, user| {
+            async move { respond(enable(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(disable_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(disable(request, &auth, &storage).await) }
+        server.serve(disable_route, Method::POST, move |request, auth, user| {
+            async move { respond(disable(request, &auth, &user.storage).await) }
         });
     }
     {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(rotate_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(rotate(request, &auth, &storage).await) }
+        server.serve(rotate_route, Method::POST, move |request, auth, user| {
+            async move { respond(rotate(request, &auth, &user.storage).await) }
         });
     }
     {
-        let storage = storage.clone();
-        server.serve(revoke_route, Method::POST, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { respond(revoke(request, &auth, &storage).await) }
+        server.serve(revoke_route, Method::POST, move |request, auth, user| {
+            async move { respond(revoke(request, &auth, &user.storage).await) }
         });
     }
 }

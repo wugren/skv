@@ -14,6 +14,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {SecureChannel} from '../src/skv-server/console/wasm/secure-channel.js';
 
 const suite = process.argv[2];
+if (suite === 'multi') {
+  execFileSync('cargo', ['build', '--locked', '--manifest-path', 'src/Cargo.toml', '-p',
+    'skv-server', '--features', 'buckyos-web'], {stdio:'inherit'});
+}
 if (suite === 'service') {
   execFileSync('cargo', ['build', '--locked', '--manifest-path', 'src/Cargo.toml', '-p',
     'skv-server', '-p', 'skv-shim', '--bins', '--features', 'skv-server/buckyos-web'], {stdio:'inherit'});
@@ -44,22 +48,30 @@ const token = issue();
 const assertion = nonce();
 const target = {kind:'app',app_instance_id:instance};
 let fault;
+let bobAllowed = false;
+const decode = jwt => JSON.parse(Buffer.from(jwt.split('.')[1],'base64url'));
+const home = (url, name) => path.join(url===app ? dir : root, 'users', name);
 const hub = http.createServer(async (req,res) => {
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const {sys,params,method} = JSON.parse(raw);
-  const panel = method === 'auth.current_identity';
+  const panel = method === 'auth.current_identity' || method === 'apps.availability.check';
   assert.equal(req.url, '/kapi/' + (panel?'control-panel':'verify-hub'));
   const reply = {sys:[sys[0]]};
   if (fault === 'down' || (fault === 'panel' && panel)) return res.writeHead(503).end();
   if (panel) {
     assert.ok(valid.has(sys[1]));
-    if (fault === 'inactive') reply.error = "Invalid token: user 'alice' is not active";
-    else reply.result = identity;
+    if (method === 'apps.availability.check') {
+      assert.equal(decode(sys[1]).principal_kind,'app');
+      assert.equal(params.app_instance_id,instance);
+      reply.result = {allowed:params.user_id==='alice'||(params.user_id==='bob'&&bobAllowed),
+        app_id:appid,app_instance_id:instance,owner_user_id:'alice'};
+    } else if (fault === 'inactive') reply.error = "Invalid token: user 'alice' is not active";
+    else reply.result = {...identity,did:'did:bns:'+(fault==='reused'?'replacement':decode(sys[1]).sub),user_id:fault==='wrong'?'eve':decode(sys[1]).sub};
   } else if (method === 'login_by_jwt') {
     assert.ok(params.jwt === assertion && params.type === 'jwt');
     assert.deepEqual(params.target,target);
-    reply.result = {session_token: issue({principal_kind:'app'})};
+    reply.result = {session_token: issue({principal_kind:'app'}),refresh_token:nonce()};
   } else {
     assert.equal(method,'verify_token');
     assert.deepEqual(params.expected_target,target);
@@ -71,11 +83,11 @@ const hub = http.createServer(async (req,res) => {
 const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(BUCKYOS_|SKV_CONTAINER|app_instance_config)/i.test(k)));
 const config = path.join(root,'config.yaml');
 const password = 'local-password-062';
-fs.writeFileSync(config,JSON.stringify({port:18081,account:{username:'alice',password},
-  login_rate_limit:{window_seconds:60,max_attempts:80},vault:{path:path.join(root,'vault','vault.skv')}}));
+fs.writeFileSync(config,JSON.stringify({port:18081,accounts:[{username:'alice',password},{username:'bob',password:'bob-'+password}],
+  login_rate_limit:{window_seconds:60,max_attempts:80},vault:{path:path.join(root,'vault','vault.skv'),kdf:{memory_mib:1}}}));
 const dir = fs.mkdtempSync(path.join(root,'app-'));
 const vars = {BUCKYOS_APP_DID:'did:bns:skv.skvtest',BUCKYOS_APP_ID:appid,
-  BUCKYOS_APP_INSTANCE_ID:instance,BUCKYOS_OWNER_USER_ID:'alice',BUCKYOS_HOST_GATEWAY:'127.0.0.1',
+  BUCKYOS_APP_INSTANCE_ID:instance,BUCKYOS_OWNER_USER_ID:'alice',BUCKYOS_HOST_GATEWAY:'127.0.0.2',
   BUCKYOS_DATA_DIR:dir,BUCKYOS_APP_TOKEN:assertion,BUCKYOS_ZONE_CONFIG:JSON.stringify({
     zone_document:JSON.stringify({id:claims.zone,hostname:'lab.localhost'})})};
 let logs = '', child;
@@ -120,17 +132,17 @@ async function exchange(key=token,status=200,n=nonce()) {
   const data = await response.json();
   if (status!==200) assert.deepEqual(Object.keys(data),['error']);
   else {
-    assert.equal(data.subject,'alice');
+    assert.equal(data.subject,decode(key).sub);
     assert.ok(data.session && data.signature && data.proof_public_key && !data.refresh_session);
   }
   return data;
 }
-async function login(url) {
+async function login(url,user="alice", secret=password) {
   if (url===app) return exchange();
   const timestamp = now();
-  const digest = sha(Buffer.concat([sha(password),Buffer.from(String(timestamp))])).toString('hex');
+  const digest = sha(Buffer.concat([sha(secret),Buffer.from(String(timestamp))])).toString('hex');
   const reply = await (await request(local+'/account/login',null,'POST',{
-    timestamp,password:digest,user_name:'alice',login_nonce:nonce()})).json();
+    timestamp,password:digest,user_name:user,login_nonce:nonce()})).json();
   assert.equal(reply.err,0);
   return reply.result;
 }
@@ -142,11 +154,11 @@ async function state(url,key,expected) {
   assert.equal((data.result??data).state,expected);
 }
 function audit(directory,actor) {
-  const db = new DatabaseSync(path.join(directory,'config.yaml.sqlite3'),{readOnly:true});
+  const db = new DatabaseSync(path.join(directory,'service.sqlite3'),{readOnly:true});
   try {
     const rows = db.prepare('SELECT actor,action FROM skv_audit_events').all();
     assert.ok(rows.some(r=>r.actor===actor && r.action==='admin_login'));
-    if (directory===dir) assert.ok(rows.some(r=>r.actor==='unknown' && r.action==='admin_login_failed'));
+    assert.ok(!rows.some(r=>r.actor.startsWith('admin:') && r.actor!==actor && !(actor==='admin:alice' && r.actor==='admin:buckyos:lab.localhost:'+instance)));
     assert.ok(rows.some(r=>r.actor===actor && !r.action.startsWith('admin_login')));
     assert.ok(![...valid,assertion,password].some(secret=>(logs+JSON.stringify(rows)).includes(secret)));
   } finally { db.close(); }
@@ -154,11 +166,18 @@ function audit(directory,actor) {
 async function prepare(url) {
   const auth = await login(url);
   await state(url,auth.session,'uninitialized');
+  await unlock(url,auth);
+  return auth.session;
+}
+async function unlock(url,auth,operation='initialize') {
   const channel = new SecureChannel({url:url.replace('http','ws')+admin+'/secure-channel',
     token:auth.session,publicKey:Buffer.from(auth.proof_public_key,'base64url'),
     wasm:fs.readFileSync('src/skv-server/console/wasm/tls_bg.wasm')});
   try {
-    assert.equal((await channel.request('vault.initialize','Synthetic#062')).status,200);
+    const result=await channel.request('vault.'+operation,'Synthetic#062');
+    if(result.status!==200) console.error(operation,url===app?'app':'local',result.status,
+      JSON.stringify(result).includes('MEMORY_PROTECTION_FAILED')?'memory protection':'other');
+    assert.equal(result.status,200);
     await state(url,auth.session,'unlocked');
   } finally {channel.close();}
   return auth.session;
@@ -175,6 +194,12 @@ async function lifecycle(url) {
     await exchange(token,400,'bad');
     await exchange(token+'X',401);
     await exchange(issue({sub:'bob'}),403);
+    await exchange(issue({app_instance_id:'wrong'}),401);
+    await exchange(issue({restricted:true}),403);
+    await exchange(issue({principal_kind:'app'}),403);
+    fault='wrong';
+    await exchange(token,403);
+    fault=null;
     await exchange(issue({token_use:'refresh'}),401);
     await exchange(issue({exp:now()-1}),401);
     for (fault of ['inactive','panel','down','mismatch']) await exchange(token,fault==='inactive'?403:503);
@@ -197,12 +222,12 @@ async function lifecycle(url) {
   const create = await request(url+admin+'/keys',session,'POST',{algorithm:'ssh-ed25519',comment:'test'});
   assert.equal(create.status,200);
   const key = path.join(base,'admin-signing.der');
-  const vault = path.join(base,'vault','vault.skv');
+  const vault = path.join(home(url,'alice'),'vault','vault.skv');
   // The running App holds an exclusive Windows lock on its signing key.
   await stop();
   const original = [key,vault].map(f=>sha(fs.readFileSync(f)));
-  const actor = url===app?'admin:buckyos:lab.localhost:'+instance:'admin:admin';
-  audit(base,actor);
+  const actor = 'admin:alice';
+  audit(home(url,'alice'),actor);
   if (url===app) {
     const other = fs.mkdtempSync(path.join(root,'other-'));
     await start(app,{...vars,BUCKYOS_DATA_DIR:other});
@@ -221,17 +246,19 @@ async function lifecycle(url) {
   }
   await stop();
   assert.deepEqual([key,vault].map(f=>sha(fs.readFileSync(f))),original);
-  audit(base,actor);
+  audit(home(url,'alice'),actor);
 }
 async function runBrowser(url) {
   const {default: browser} = await import('./buckyos_browser.cjs');
   await start(url);
   const isApp = url===app;
+  bobAllowed=isApp;
   const response = await fetch(url);
   const csp = response.headers.get('content-security-policy');
   assert.ok(csp.includes('frame-ancestors '+(isApp?'https://sys.lab.localhost':"'none'")));
   await browser({origin:isApp?'https://ssh.lab.localhost:18443':local,
-    mode:isApp?'buckyos':'local',token,claims,identity});
+    mode:isApp?'buckyos':'local',token:isApp?issue({sub:'bob'}):token,claims,
+    identity:isApp?{...identity,user_id:'bob',did:'did:bns:bob'}:identity});
 }
 async function runShim(url) {
   const {testShim} = await import('./buckyos_shim.mjs');
@@ -278,9 +305,184 @@ function proxy() {
   });
   return listener;
 }
+import { generateKeyPairSync, sign } from 'node:crypto';
+import {loginData,sshString} from './agent_native_e2e.mjs';
+
+async function multi() {
+  const {testShim}=await import('./buckyos_shim.mjs');
+  const call = async (url,session,route,body) => {
+    const reply=await request(url+admin+route,session,body?'POST':'GET',body);
+    assert.equal(reply.status,200,route+' returned '+reply.status);
+    const value=await reply.json();
+    return value.result??value;
+  };
+  const makeKey = (url,session,name)=>call(url,session,'/keys',{algorithm:'ssh-ed25519',comment:name});
+  const grant = key=>({label:'test-device',environment:'development',scopes:['sign','list_keys'],allowed_keys:[key.key_id]});
+  const agent = (issued,route='keys',body)=>request(app+'/api/agent/v1/'+route,issued.token,body?'POST':'GET',body);
+  async function binding(issued,key) {
+    const session=randomBytes(32);
+    const pair=generateKeyPairSync('ed25519');
+    const raw=Buffer.from(pair.publicKey.export({format:'jwk'}).x,'base64url');
+    const blob=Buffer.concat([sshString('ssh-ed25519'),sshString(raw)]);
+    const encoded=bytes=>bytes.toString('base64url');
+    const res=await agent(issued,'bindings',{host_key_blob:encoded(blob),ssh_session_id:encoded(session),
+      host_signature:encoded(Buffer.concat([sshString('ssh-ed25519'),sshString(sign(null,session,pair.privateKey))])),is_forwarding:false});
+    assert.equal(res.status,200);
+    const pub=Buffer.from(key.public_key.split(/\s+/)[1],'base64');
+    return {binding_id:(await res.json()).result.binding_id,public_key_blob:encoded(pub),
+      data:encoded(loginData(session,'same-user',pub)),flags:0};
+  }
+  await start(local);
+  const alice=await login(local);
+  const bob=await login(local,'bob','bob-'+password);
+  const refresh = jwt=>request(local+'/account/refresh_session',jwt,'POST',null,{'X-SKV-Refresh-Nonce':nonce()});
+  for (const [name,auth] of [['alice',alice],['bob',bob]]) {
+    assert.equal(decode(auth.session).data.subject,name);
+    const fresh=await (await refresh(auth.refresh_session)).json();
+    assert.equal(decode(fresh.result.session).data.subject,name);
+    await state(local,auth.session+'X',null);
+    assert.ok((await (await refresh(auth.refresh_session+'X')).json()).err);
+  }
+  const wrong=async user=>(await request(local+'/account/login',null,'POST',{user_name:user,timestamp:now(),
+    password:'0'.repeat(64),login_nonce:nonce()})).json();
+  const denied=await wrong('alice');
+  assert.ok(denied.err);
+  assert.deepEqual(await wrong('absent'),denied);
+  await unlock(local,alice);
+  const key=await makeKey(local,alice.session,'old-owner-key');
+  const issued=await call(local,alice.session,'/client-credentials',grant(key));
+  await state(local,bob.session,'uninitialized');
+  await stop();
+
+  // Reconstruct the previous on-disk layout from a stopped disposable instance.
+  const source=home(local,'alice');
+  for (const suffix of ['','-wal','-shm']) {
+    const file=path.join(source,'service.sqlite3'+suffix);
+    if (fs.existsSync(file)) fs.renameSync(file,path.join(dir,'config.yaml.sqlite3'+suffix));
+  }
+  fs.renameSync(path.join(source,'vault'),path.join(dir,'vault'));
+  fs.renameSync(path.join(root,'admin-signing.der'),path.join(dir,'admin-signing.der'));
+  const digest=()=>sha(fs.readFileSync(path.join(dir,'admin-signing.der')));
+  const pin=digest();
+  const legacy=path.join(dir,'config.yaml.sqlite3');
+  const setActor=instanceId=>{
+    const db=new DatabaseSync(legacy);
+    try { db.prepare("UPDATE skv_audit_events SET actor=? WHERE actor LIKE 'admin:%'").run('admin:buckyos:lab.localhost:'+instanceId); }
+    finally {db.close();}
+  };
+  setActor(appid+'@other');
+  await start(app);
+  await exchange(token,503);
+  assert.ok(!fs.existsSync(home(app,'alice')));
+  await stop();
+  setActor(instance);
+  bobAllowed=false;
+  await start(app);
+  await exchange(issue({sub:'bob'}),403);
+  await exchange(issue({restricted:true}),403);
+  await exchange(issue({app_instance_id:'other'}),401);
+  await exchange(issue({principal_kind:'app'}),403);
+  fault='wrong';
+  await exchange(token,403);
+  fault=null;
+  bobAllowed=true;
+  const other=issue({sub:'bob'});
+  const b=await exchange(other);
+  await state(app,b.session,'uninitialized');
+  assert.ok(!fs.existsSync(home(app,'alice')));
+  assert.equal((await agent(issued)).status,401);
+  await unlock(app,b);
+  const bKey=await makeKey(app,b.session,'bob-key');
+  const bCred=await call(app,b.session,'/client-credentials',grant(bKey));
+  const [a,a2]=await Promise.all([exchange(),exchange()]);
+  await state(app,a2.session,'locked');
+  assert.equal((await agent(issued)).status,423);
+  await state(app,alice.session,null);
+  await unlock(app,a,'unlock');
+  await state(app,b.session,'unlocked');
+  console.log('Checking cross-account requests');
+  for (const [session,foreign,cred] of [[a.session,bKey,bCred],[b.session,key,issued]]) {
+    for (const route of ['/keys/'+foreign.key_id,'/client-credentials/'+cred.ak_id]) {
+      for(const method of ['GET','DELETE']) {
+        const result=await request(app+admin+route,session,method);
+        assert.equal(result.status,404,method+' '+route.split('/')[1]+' returned '+result.status);
+      }
+    }
+    assert.equal((await request(app+admin+'/client-credentials',session,'POST',grant(foreign))).status,404);
+    assert.ok(!JSON.stringify(await call(app,session,'/keys')).includes(foreign.key_id));
+    const overview=await call(app,session,'/overview');
+    assert.equal(overview.keys.total,1);
+    assert.ok(!JSON.stringify(overview).includes(foreign.key_id));
+  }
+  console.log('Owner upgrade and isolation verified');
+  const bound=await binding(issued,key);
+  assert.equal((await agent(bCred,'sign',bound)).status,403);
+  const both=await Promise.all([agent(issued,'sign',bound),agent(issued,'sign',bound)]);
+  assert.deepEqual(both.map(r=>r.status).sort(),[200,409]);
+  const db=new DatabaseSync(path.join(home(app,'alice'),'service.sqlite3'));
+  try {
+    for(const [table,condition] of [['skv_diagnostic_log_v1','1'],['skv_audit_events',"NEW.action='sign_succeeded'"]]) {
+      const body=await binding(issued,key);
+      db.exec("CREATE TRIGGER reject_write BEFORE INSERT ON "+table+" WHEN "+condition+" BEGIN SELECT RAISE(ABORT, 'fixture'); END");
+      const rejected=await agent(issued,'sign',body);
+      assert.equal(rejected.status,503);
+      assert.ok(!JSON.stringify(await rejected.json()).includes('signature_blob'));
+      db.exec("DROP TRIGGER reject_write");
+      assert.equal((await agent(issued,'sign',body)).status,409);
+    }
+  } finally {db.close();}
+  const pending=await binding(bCred,bKey);
+  assert.equal((await agent(bCred,'sign',await binding(bCred,bKey))).status,200);
+  const range='?from_ms='+(Date.now()-600000)+'&to_ms='+(Date.now()+60000);
+  for(const [session,own,foreign] of [[a.session,key,bKey],[b.session,bKey,key]]) {
+    const logs=await call(app,session,'/sign-logs'+range);
+    assert.ok(JSON.stringify(logs).includes(own.key_id));
+    assert.ok(!JSON.stringify(logs).includes(foreign.key_id));
+    const filtered=await call(app,session,'/sign-logs'+range+'&key_id='+foreign.key_id);
+    assert.deepEqual(filtered.entries,[]);
+    const page=await call(app,session,'/sign-logs'+range+'&limit=1');
+    if(page.next_cursor) {
+      const peer=session===a.session?b.session:a.session;
+      const next=await call(app,peer,'/sign-logs'+range+'&cursor='+page.next_cursor);
+      assert.ok(!JSON.stringify(next).includes(own.key_id));
+    }
+  }
+  fault='panel';
+  assert.equal((await agent(bCred)).status,503);
+  fault=null;
+  assert.equal((await agent(bCred)).status,200);
+  bobAllowed=false;
+  assert.equal((await agent(bCred)).status,403);
+  assert.ok([401,403].includes((await request(app+admin+'/keys',b.session)).status));
+  assert.equal((await agent(issued)).status,200);
+  bobAllowed=true;
+  await state(app,b.session,null);
+  const again=await exchange(other);
+  await state(app,again.session,'locked');
+  await unlock(app,again,'unlock');
+  assert.ok([401,403].includes((await agent(bCred,'sign',pending)).status));
+  assert.ok([401,403].includes((await agent(bCred)).status));
+  fault='reused';
+  await exchange(other,403);
+  fault=null;
+  await state(app,again.session,null);
+  console.log('Simulated revocation verified');
+  await testShim({baseUrl:app,session:a.session,dir:root,fixture:{key,issued}});
+  await stop();
+  assert.deepEqual(digest(),pin);
+  for (const name of ['alice','bob']) audit(home(app,name),'admin:'+name);
+  fs.writeFileSync(path.join(home(app,'bob'),'revoking'),'pending',{flag:'wx'});
+  await start(app);
+  await state(app,a.session,null);
+  await state(app,(await exchange()).session,'locked');
+  assert.ok(!fs.existsSync(path.join(home(app,'bob'),'revoking')));
+  assert.ok([401,403].includes((await agent(issued)).status));
+  await stop();
+}
+
 let gateway;
 try {
-  await once(hub.listen(3180,'127.0.0.1'),'listening');
+  await once(hub.listen(3180,'127.0.0.2'),'listening');
   if (suite==='service') {
     await start(null,{},[]);
     await start(null,vars,args);
@@ -299,10 +501,15 @@ try {
     gateway = proxy();
     await once(gateway.listen(18443,'127.0.0.1'),'listening');
   }
-  for (const url of [local,app]) {
+  if (suite==='multi') await multi();
+  else for (const url of [local,app]) {
     console.log(suite,url===app?'App (simulated Zone)':'standalone');
     await ({service:lifecycle,browser:runBrowser,shim:runShim})[suite](url);
   }
+} catch (error) {
+  console.error('Failure at',error.stack?.match(/buckyos_\w+\.(?:mjs|cjs):\d+/g),error.code??error.name,
+    typeof error.actual==='number'?error.actual:'',typeof error.expected==='number'?error.expected:'');
+  process.exitCode=1;
 } finally {
   await stop();
   gateway?.close();

@@ -923,6 +923,9 @@ mod buckyos_policy {
         let user = claims();
         assert_eq!(app.validate_claims(&user, "user", 1000), Ok(1100));
         assert_eq!(app.validate_claims(&user, "app", 1000), Err(InvalidCredentials));
+        let mut other = user.clone();
+        other["sub"] = json!("other");
+        assert_eq!(app.validate_claims(&other, "user", 1000), Ok(1100));
         let mut service = user.clone();
         service["principal_kind"] = json!("app");
         assert_eq!(app.validate_claims(&service, "app", 1000), Ok(1100));
@@ -941,7 +944,7 @@ mod buckyos_policy {
             assert_eq!(app.validate_claims(&wrong, "user", 1000), Err(InvalidToken), "{key}");
         }
         for (key, value) in [
-            ("sub", json!("other")), ("principal_kind", json!("app")),
+            ("principal_kind", json!("app")),
             ("principal_kind", json!("anonymous")), ("external", json!(true)),
             ("restricted", json!(true)), ("restricted", json!("false")),
             ("sudo", json!(true)), ("scopes", json!(["account_self"])),
@@ -980,13 +983,13 @@ mod buckyos_policy {
             "kind": "account", "user_id": "installer", "zone_host": "zone.example",
             "user_type": "user", "restricted": false
         });
-        assert_eq!(app.validate_identity(&account), Ok(()));
+        assert_eq!(app.validate_identity_for(&account, "installer"), Ok(()));
         account["user_type"] = json!("admin");
-        assert_eq!(app.validate_identity(&account), Ok(()));
+        assert_eq!(app.validate_identity_for(&account, "installer"), Ok(()));
         for field in account.as_object().unwrap().keys() {
             let mut incomplete = account.clone();
             incomplete.as_object_mut().unwrap().remove(field);
-            assert_eq!(app.validate_identity(&incomplete), Err(Unavailable), "{field}");
+            assert_eq!(app.validate_identity_for(&incomplete, "installer"), Err(Unavailable), "{field}");
         }
         for (key, value) in [
             ("kind", json!("external")), ("kind", json!("anonymous")),
@@ -996,7 +999,7 @@ mod buckyos_policy {
         ] {
             let mut denied = account.clone();
             denied[key] = value;
-            assert_eq!(app.validate_identity(&denied), Err(InvalidCredentials), "{key}");
+            assert_eq!(app.validate_identity_for(&denied, "installer"), Err(InvalidCredentials), "{key}");
         }
     }
 }
@@ -1109,6 +1112,27 @@ mod task034_units {
                 valid,
                 "timestamp={timestamp} now={now}"
             );
+        }
+    }
+
+    #[tokio::test]
+    async fn multi_user_replay() {
+        use super::{claims, AdminAccountConfig, AdminLoginRateLimitConfig, AdminAccountManager};
+        use serde_json::json;
+        let fixture = Fixture::new(141);
+        let accounts = serde_json::from_value(json!([
+            {"username":"alice","password":PASSWORD,"signing_key":fixture.encoded()},
+            {"username":"bob","password":PASSWORD}
+        ])).unwrap();
+        let config = AdminAccountConfig::named_accounts(accounts, std::path::Path::new("unused")).unwrap();
+        let limit = AdminLoginRateLimitConfig::new(Duration::from_secs(60), 10).unwrap();
+        let manager = AdminAccountManager::new(config, limit).unwrap();
+        let t = now();
+        let digest = login_digest(PASSWORD, t);
+        for name in ["alice", "bob"] {
+            let login = manager.login_contract(name, &digest, t, &[1;32], t).await.unwrap();
+            assert_eq!(claims(&login.session)["data"]["subject"], name);
+            assert!(manager.login_contract(name, &digest, t, &[2;32], t).await.is_err());
         }
     }
 

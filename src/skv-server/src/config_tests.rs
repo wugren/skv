@@ -149,3 +149,6 @@ fn vault_kdf_config_defaults_overrides_and_rejects_invalid() {
     assert!(!missing_vault.exists());
     assert!(!missing_dir.path().join("config.yaml.sqlite3").exists());
 }
+
+mod directory_tests;
+mod multi_user;

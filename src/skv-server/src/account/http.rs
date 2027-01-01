@@ -32,6 +32,10 @@ impl AdminAuthenticator {
         Self { authenticator: Backend::App(sessions), proof }
     }
 
+    pub fn invalidate_app_user(&self, user: &str) {
+        if let Backend::App(sessions) = &self.authenticator { sessions.invalidate(user); }
+    }
+
     /// Public P-256 proof key for this process, encoded as 65-byte uncompressed point.
     pub fn proof_public_key(&self) -> [u8; 65] {
         self.proof.public_bytes()

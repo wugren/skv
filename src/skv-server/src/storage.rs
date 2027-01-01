@@ -1,4 +1,4 @@
-//! One pool and one set of initialized stores per running server.
+//! One pool and one set of initialized stores per personal database.
 
 use std::{
     path::Path,
@@ -10,7 +10,9 @@ use sqlx::{
     SqlitePool,
     sqlite::{SqliteConnectOptions, SqlitePoolOptions},
 };
-use tokio::{sync::OnceCell, task::JoinHandle, time};
+use tokio::sync::OnceCell;
+#[cfg(test)]
+use tokio::{task::JoinHandle, time};
 
 use crate::{
     alarm::{AlarmManager, AlarmPolicy},
@@ -44,12 +46,22 @@ pub(crate) struct ServiceStorage {
 
 impl ServiceStorage {
     pub(crate) fn new(path: &Path) -> Self {
+        Self::connect(path, true)
+    }
+
+    pub(crate) fn existing(path: &Path) -> Self {
+        Self::connect(path, false)
+    }
+
+    fn connect(path: &Path, create: bool) -> Self {
         let options = SqliteConnectOptions::new()
             .filename(path)
-            .create_if_missing(true)
+            .create_if_missing(create)
             .busy_timeout(Duration::from_secs(1));
         let pool = SqlitePoolOptions::new()
             .max_connections(4)
+            .min_connections(0)
+            .idle_timeout(Duration::from_secs(30))
             .acquire_timeout(Duration::from_secs(3))
             .connect_lazy_with(options);
         Self {
@@ -109,6 +121,10 @@ impl ServiceStorage {
             .await
     }
 
+    pub(crate) fn initialized_credentials(&self) -> Option<&ClientCredentialManager> {
+        self.clients.get()
+    }
+
     pub(crate) async fn credentials(&self) -> Result<&ClientCredentialManager, CredentialError> {
         self.clients
             .get_or_try_init(|| ClientCredentialManager::new(self.pool.clone()))
@@ -117,6 +133,7 @@ impl ServiceStorage {
 
     /// Try before accepting requests. On failure keep serving authentication
     /// and retry initialization only, without buffering login attempts.
+    #[cfg(test)]
     pub(crate) async fn start(self: &Arc<Self>) -> Option<JoinHandle<()>> {
         let error = match time::timeout(Duration::from_secs(3), self.initialize()).await {
             Ok(Ok(())) => {

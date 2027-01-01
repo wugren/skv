@@ -10,7 +10,9 @@ use serde::Deserialize;
 use skv_server::{HttpServerConfig, HyperHttpServer, account};
 use zeroize::Zeroizing;
 
-use crate::key_management::{KdfParams, VaultSession};
+use crate::key_management::KdfParams;
+mod migration;
+mod users;
 
 // Client credential management is always enabled and uses a domain-separated SHA-256 digest.
 #[allow(dead_code, unused_imports)]
@@ -99,7 +101,7 @@ const MAX_CONFIG_BYTES: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ServerConfig {
-    account: account::AdminAccountConfig,
+    account: Option<account::AdminAccountConfig>,
     login_rate_limit: LoginRateLimits,
     #[serde(default = "default_port")]
     port: u16,
@@ -109,6 +111,9 @@ struct ServerConfig {
     region: Option<String>,
     #[serde(default)]
     vault: Option<VaultConfig>,
+    // Preserve the positional JSON configuration accepted by previous releases.
+    #[serde(default)]
+    accounts: Option<Vec<account::AdminAccountConfig>>,
 }
 
 #[derive(Deserialize)]
@@ -236,7 +241,11 @@ fn serve_from_config(path: &Path) -> Result<(), &'static str> {
     if config.port == 0 {
         return Err("server port must be nonzero");
     }
-    let environment = config.environment.map(validate_label).transpose()?.flatten();
+    let environment = config
+        .environment
+        .map(validate_label)
+        .transpose()?
+        .flatten();
     let region = config.region.map(validate_label).transpose()?.flatten();
     let kdf = configured_kdf(config.vault.as_ref())?;
     let limits = account::AdminLoginRateLimitConfig::new(
@@ -254,24 +263,46 @@ fn serve_from_config(path: &Path) -> Result<(), &'static str> {
     }
     let mut database = path.as_os_str().to_owned();
     database.push(".sqlite3");
+    let accounts = match (config.account, config.accounts) {
+        (Some(one), None) => vec![one],
+        (None, Some(many)) => many,
+        _ => return Err("invalid server configuration"),
+    };
+    let auth_config = account::AdminAccountConfig::named_accounts(accounts, path)
+        .map_err(|_| "invalid server configuration")?;
     serve(Deployment {
-        authentication: Authentication::Local(config.account.with_config_path(path)),
-        limits, database: database.into(), vault, kdf, port: config.port, environment, region,
+        authentication: Authentication::Local(auth_config),
+        limits,
+        database: database.into(),
+        vault,
+        kdf,
+        port: config.port,
+        environment,
+        region,
     })
 }
 
 fn check_app_files(dir: &Path) -> Result<(), &'static str> {
     const INVALID: &str = "invalid BuckyOS private storage";
-    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) { return Err(INVALID); }
+    if !dir.symlink_metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(INVALID);
+    }
     let vault = dir.join("vault");
     match vault.symlink_metadata() {
         Ok(meta) if meta.is_dir() => {}
         Err(e) if e.kind() == io::ErrorKind::NotFound => {}
         _ => return Err(INVALID),
     }
-    let storage_files = ["config.yaml.sqlite3", "config.yaml.sqlite3-wal", "config.yaml.sqlite3-shm",
-        "config.yaml.sqlite3-journal", "admin-signing.der"].map(|name| dir.join(name));
-    let vault_files = ["vault.skv", "vault.guard", "vault.lock", "vault.txn"].map(|name| vault.join(name));
+    let storage_files = [
+        "config.yaml.sqlite3",
+        "config.yaml.sqlite3-wal",
+        "config.yaml.sqlite3-shm",
+        "config.yaml.sqlite3-journal",
+        "admin-signing.der",
+    ]
+    .map(|name| dir.join(name));
+    let vault_files =
+        ["vault.skv", "vault.guard", "vault.lock", "vault.txn"].map(|name| vault.join(name));
     for file in storage_files.into_iter().chain(vault_files) {
         match file.symlink_metadata() {
             Ok(meta) if meta.is_file() => {}
@@ -283,12 +314,27 @@ fn check_app_files(dir: &Path) -> Result<(), &'static str> {
 }
 
 fn serve(deployment: Deployment) -> Result<(), &'static str> {
-    let Deployment { authentication, limits, database, vault, kdf, port, environment, region } = deployment;
+    let Deployment {
+        authentication,
+        limits,
+        database,
+        vault,
+        kdf,
+        port,
+        environment,
+        region,
+    } = deployment;
     let container = std::env::var_os("SKV_CONTAINER").as_deref() == Some(std::ffi::OsStr::new("1"));
-    let ip = if container { std::net::Ipv4Addr::UNSPECIFIED } else { std::net::Ipv4Addr::LOCALHOST };
+    let ip = if container {
+        std::net::Ipv4Addr::UNSPECIFIED
+    } else {
+        std::net::Ipv4Addr::LOCALHOST
+    };
     let addr = std::net::SocketAddr::from((ip, port));
-    let started_at_ms = SystemTime::now().duration_since(UNIX_EPOCH)
-        .map_err(|_| "could not read system clock")?.as_millis();
+    let started_at_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| "could not read system clock")?
+        .as_millis();
     let runtime_info = admin_api::RuntimeInfo {
         version: env!("CARGO_PKG_VERSION"),
         environment,
@@ -305,50 +351,44 @@ fn serve(deployment: Deployment) -> Result<(), &'static str> {
         .map_err(|_| "could not initialize server runtime")?;
     runtime.block_on(async move {
         if let Authentication::App(app) = &authentication {
-            app.bootstrap().await.map_err(|_| "could not authenticate BuckyOS App instance")?;
+            app.bootstrap()
+                .await
+                .map_err(|_| "could not authenticate BuckyOS App instance")?;
             check_app_files(&app.data_dir)?;
         }
-        let storage = Arc::new(storage::ServiceStorage::new(&database));
-        let vault = Arc::new(VaultSession::new(vault, kdf));
-        sfo_log::info!("Key vault will unlock on demand");
-        let mut app_lock = None;
-        let channel = match authentication {
-            Authentication::Local(config) => {
-                console::register(&mut server, None)?;
-                admin_api::register(&mut server, config, limits, storage.clone(), vault, runtime_info)
-                    .map_err(|_| "could not initialize administrator authentication")?
-            }
-            Authentication::App(app) => {
-                let (channel, pin) = admin_api::register_app(
-                    &mut server, app.clone(), limits, storage.clone(), vault, runtime_info,
-                ).map_err(|_| "could not initialize App authentication")?;
-                // Keep a single writer for the lifetime of this instance. The signing
-                // key is already an atomically created, stable file in the private root.
-                let guard = File::open(app.data_dir.join("admin-signing.der"))
-                    .map_err(|_| "could not open App private storage")?;
-                guard.try_lock().map_err(|_| "App storage is busy or cannot be locked")?;
-                app_lock = Some(guard);
-                tokio::time::timeout(Duration::from_secs(10), storage.initialize()).await
-                    .map_err(|_| "App database initialization timed out")??;
-                console::register(&mut server, Some((&app, pin)))?;
-                channel
-            }
+        let (app, names) = match &authentication {
+            Authentication::Local(config) => (
+                None,
+                config.usernames().map(str::to_owned).collect::<Vec<_>>(),
+            ),
+            Authentication::App(app) => (Some(app.clone()), vec![]),
         };
-        sfo_log::info!("Administrator authentication and console registered");
-        let retry = if app_lock.is_none() { storage.start().await } else { None };
+        let layout = migration::Layout::open(database, vault, app.as_deref(), &names)?;
+        let users = users::Users::open(layout, kdf, names, app.clone()).await?;
+        let (channel, pin) =
+            admin_api::personal(&mut server, authentication, limits, users, runtime_info)
+                .map_err(|_| "could not initialize administrator authentication")?;
+        let _guard = if let Some(app) = &app {
+            let guard = File::open(app.data_dir.join("admin-signing.der"))
+                .map_err(|_| "could not open App private storage")?;
+            guard
+                .try_lock()
+                .map_err(|_| "App storage is busy or cannot be locked")?;
+            Some(guard)
+        } else {
+            None
+        };
+        console::register(&mut server, app.as_deref().map(|a| (a, pin)))?;
+        sfo_log::info!("Personal vaults will unlock on demand");
         let result = match transport_http::run(server, addr, move |ws| {
             let channel = channel.clone();
             async move { channel.serve(ws).await }
-        }).await {
+        })
+        .await
+        {
             Ok(task) => task.await.map_err(|_| "HTTP server stopped"),
             Err(_) => Err("could not start HTTP server"),
         };
-        if let Some(retry) = retry {
-            retry.abort();
-            let _ = retry.await;
-        }
-        storage.pool.close().await;
-        drop(app_lock);
         result
     })
 }

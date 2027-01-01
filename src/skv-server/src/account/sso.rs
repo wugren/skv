@@ -23,6 +23,8 @@ const NONCE: header::HeaderName = header::HeaderName::from_static("x-skv-login-n
 
 #[async_trait::async_trait]
 pub trait AppLoginListener: Send + Sync + 'static {
+    async fn denied(&self, _user: &str) {}
+    async fn prepare_user(&self, _user: &str, _did: &str) -> Result<(), Error> { Ok(()) }
     async fn on_app_login(&self, operator: Option<&str>, source: Option<IpAddr>);
 }
 
@@ -35,6 +37,7 @@ struct Claims {
     iat: u64,
     exp: u64,
     jti: String,
+    generation: u64,
 }
 
 fn now() -> Result<u64, Error> {
@@ -57,7 +60,7 @@ pub(super) struct Sessions {
     signing: EncodingKey,
     verification: DecodingKey,
     audience: String,
-    operator: Arc<str>,
+    invalidated: std::sync::Mutex<std::collections::HashMap<String, u64>>,
 }
 
 impl Sessions {
@@ -73,18 +76,26 @@ impl Sessions {
             signing: EncodingKey::from_ed_der(der.as_bytes()),
             verification: DecodingKey::from_ed_der(key.verifying_key().as_bytes()),
             audience: b64url_encode(&sha256(&binding)),
-            operator: format!("buckyos:{}:{}", app.zone_host, app.instance_id).into(),
+            invalidated: Default::default(),
         })
     }
 
-    fn issue(&self, upstream_exp: u64) -> Result<(String, u64), Error> {
+    pub(super) fn invalidate(&self, user: &str) {
+        *self.invalidated.lock().unwrap_or_else(|e| e.into_inner()).entry(user.into()).or_default() += 1;
+    }
+
+    fn generation(&self, user: &str) -> u64 {
+        *self.invalidated.lock().unwrap_or_else(|e| e.into_inner()).get(user).unwrap_or(&0)
+    }
+
+    fn issue(&self, subject: &str, upstream_exp: u64) -> Result<(String, u64), Error> {
         let iat = now()?;
         let exp = upstream_exp.min(iat + TTL);
         if exp <= iat { return Err(Error::InvalidToken); }
         let mut entropy = [0; 32];
         getrandom::getrandom(&mut entropy).map_err(|_| Error::Unavailable)?;
         let claims = Claims {
-            iss: ISSUER.into(), aud: self.audience.clone(), sub: self.operator.to_string(),
+            iss: ISSUER.into(), aud: self.audience.clone(), sub: subject.into(), generation: self.generation(subject),
             iat, exp, jti: b64url_encode(&entropy),
         };
         let token = jsonwebtoken::encode(&Header::new(Algorithm::EdDSA), &claims, &self.signing)
@@ -104,12 +115,18 @@ impl Sessions {
             .map_err(|_| Error::InvalidToken)?.claims;
         let t = now()?;
         if claims.iat > t || claims.exp <= t || claims.exp - claims.iat > TTL
-            || claims.sub != self.operator.as_ref() || claims.aud != self.audience
+            || claims.generation != self.generation(&claims.sub) || claims.aud != self.audience
         {
             return Err(Error::InvalidToken);
         }
-        Ok(AdminIdentity::app(self.operator.clone()))
+        Ok(AdminIdentity::app(claims.sub.into()))
     }
+}
+
+enum ExchangeFailure { Auth(Error), Storage }
+
+impl From<Error> for ExchangeFailure {
+    fn from(value: Error) -> Self { Self::Auth(value) }
 }
 
 struct Exchange {
@@ -125,11 +142,12 @@ impl Exchange {
         let source = request.peer_addr().and_then(|a| a.parse::<SocketAddr>().ok())
             .map(|a| a.ip().to_canonical());
         let result = self.exchange(request, source).await;
-        let actor = result.is_ok().then_some(self.sessions.operator.as_ref());
+        let actor = result.as_ref().ok().and_then(|v| v["subject"].as_str());
         self.listener.on_app_login(actor, source).await;
         match result {
             Ok(value) => reply(StatusCode::OK, &value),
-            Err(error) => {
+            Err(ExchangeFailure::Storage) => reply(StatusCode::SERVICE_UNAVAILABLE, &json!({"error":"storage"})),
+            Err(ExchangeFailure::Auth(error)) => {
                 let status = match error {
                     Error::InvalidToken => StatusCode::UNAUTHORIZED,
                     Error::InvalidCredentials => StatusCode::FORBIDDEN,
@@ -142,29 +160,37 @@ impl Exchange {
         }
     }
 
-    async fn exchange(&self, request: HyperRequest, source: Option<IpAddr>) -> Result<Value, Error> {
+    async fn exchange(&self, request: HyperRequest, source: Option<IpAddr>) -> Result<Value, ExchangeFailure> {
         self.limits.admit(source.ok_or(Error::Unavailable)?)?;
         let authorization = request.header_all(header::AUTHORIZATION);
-        let [value] = authorization.as_slice() else { return Err(Error::InvalidToken); };
+        let [value] = authorization.as_slice() else { return Err(Error::InvalidToken.into()); };
         let token = bearer(value)?;
         let nonces = request.header_all(NONCE);
-        let [value] = nonces.as_slice() else { return Err(Error::InvalidConfig); };
+        let [value] = nonces.as_slice() else { return Err(Error::InvalidConfig.into()); };
         let nonce = value.to_str().ok().and_then(b64url_decode_exact::<32>)
             .ok_or(Error::InvalidConfig)?;
         drop(request);
-        let upstream_exp = self.app.verify_user(token).await?;
-        let (session, expires_at) = self.sessions.issue(upstream_exp)?;
+        let (subject, did, upstream_exp) = self.app.verified_user(token).await?;
+        if !self.app.available(&subject).await? {
+            self.listener.denied(&subject).await;
+            return Err(Error::InvalidCredentials.into());
+        }
+        self.listener.prepare_user(&subject, &did).await.map_err(|err| match err {
+            Error::InvalidCredentials => ExchangeFailure::Auth(err),
+            _ => ExchangeFailure::Storage,
+        })?;
+        let (session, expires_at) = self.sessions.issue(&subject, upstream_exp)?;
         let key = self.proof.public_bytes();
         let message = framed(&[
             FramePart::Str(ISSUER), FramePart::Str(&self.app.zone_host),
             FramePart::Bytes(&sha256(self.app.instance_id.as_bytes())),
-            FramePart::Str(&self.app.owner), FramePart::Bytes(&nonce),
+            FramePart::Str(&subject), FramePart::Bytes(&nonce),
             FramePart::Bytes(&sha256(session.as_bytes())), FramePart::U64(expires_at),
             FramePart::Bytes(&key),
         ]);
         let signature = self.proof.sign(&message).ok_or(Error::Unavailable)?;
         Ok(json!({
-            "session": session, "subject": self.app.owner, "expires_at": expires_at,
+            "session": session, "subject": subject, "expires_at": expires_at,
             "proof_public_key": b64url_encode(&key), "signature": b64url_encode(&signature),
         }))
     }

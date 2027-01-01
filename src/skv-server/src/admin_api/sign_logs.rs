@@ -1,11 +1,11 @@
-use std::{net::IpAddr, sync::Arc};
+use std::net::IpAddr;
 
 use http::{Method, StatusCode};
 use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 use sfo_http::{
-    http_server::{HttpServer, Request},
-    hyper_server::{HyperHttpServer, HyperRequest},
+    http_server::{Request},
+    hyper_server::{HyperRequest},
 };
 use skv_server::account::AdminAuthenticator;
 
@@ -141,18 +141,10 @@ async fn query(
     Ok(json!({"entries": entries, "next_cursor": next_cursor}))
 }
 
-pub(super) fn register(
-    server: &mut HyperHttpServer,
-    auth: Arc<AdminAuthenticator>,
-    storage: Arc<ServiceStorage>,
-) {
+pub(super) fn register(server: &mut super::Routes) {
     for path in ["/api/admin/v1/sign-logs", "/api/admin/v1/sign-logs/:log_id"] {
-        let auth = auth.clone();
-        let storage = storage.clone();
-        server.serve(path, Method::GET, move |request| {
-            let auth = auth.clone();
-            let storage = storage.clone();
-            async move { super::response(query(request, &auth, &storage).await) }
+        server.serve(path, Method::GET, move |request, auth, user| {
+            async move { super::response(query(request, &auth, &user.storage).await) }
         });
     }
 }

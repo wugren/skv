@@ -24,7 +24,14 @@ const MAX_RESPONSE: usize = 64 * 1024;
 const HUB: &str = "verify-hub";
 const PANEL: &str = "control-panel";
 
+struct ServiceSession {
+    access: Zeroizing<String>,
+    refresh: Zeroizing<String>,
+    expires: u64,
+}
+
 pub struct AppRuntime {
+    service: tokio::sync::Mutex<Option<ServiceSession>>,
     pub app_id: String,
     pub instance_id: String,
     pub owner: String,
@@ -107,6 +114,7 @@ impl AppRuntime {
             zone_id,
             gateway,
             assertion: Mutex::new(Some(assertion)),
+            service: Default::default(),
             client,
             seq: AtomicU64::new(1),
         }))
@@ -116,28 +124,64 @@ impl AppRuntime {
         json!({"kind": "app", "app_instance_id": self.instance_id})
     }
 
-    /// Consume the device-signed LoginAssertion once. Do not retain either
-    /// member of the service token pair or use it for user requests.
+    /// Keep service credentials in memory exclusively for instance availability checks.
     pub async fn bootstrap(&self) -> Result<(), AdminAuthError> {
         let assertion = self.assertion.lock().map_err(|_| Unavailable)?
             .take().ok_or(InvalidConfig)?;
         let params = json!({"type": "jwt", "jwt": assertion.as_str(), "target": self.target()});
         drop(assertion);
         let pair = self.rpc(HUB, "login_by_jwt", params, None).await?;
-        let token = pair["session_token"].as_str().ok_or(Unavailable)?;
-        self.verify_session(token, "app").await?;
+        *self.service.lock().await = Some(self.service_pair(pair).await?);
         Ok(())
     }
 
-    pub async fn verify_user(&self, token: &str) -> Result<u64, AdminAuthError> {
-        let exp = self.verify_session(token, "user").await?;
-        // Control Panel resolves the *current* account and checks is_active().
-        let identity = self.rpc(PANEL, "auth.current_identity", json!({}), Some(token)).await?;
-        self.validate_identity(&identity)?;
-        if exp <= now()? {
-            return Err(InvalidToken);
+    async fn service_pair(&self, mut pair: Value) -> Result<ServiceSession, AdminAuthError> {
+        let Value::String(access) = pair["session_token"].take() else { return Err(Unavailable) };
+        let Value::String(refresh) = pair["refresh_token"].take() else { return Err(Unavailable) };
+        let access = Zeroizing::new(access);
+        let refresh = Zeroizing::new(refresh);
+        let expires = self.verify_session(&access, "app").await?;
+        Ok(ServiceSession { access, refresh, expires })
+    }
+
+    pub fn zone_id(&self) -> &str { &self.zone_id }
+
+    pub async fn available(&self, user: &str) -> Result<bool, AdminAuthError> {
+        let token = {
+            let mut guard = self.service.lock().await;
+            let session = guard.as_mut().ok_or(Unavailable)?;
+            if session.expires <= now()? + 10 {
+                let pair = self.rpc(HUB, "refresh_token",
+                    json!({"refresh_token":session.refresh.as_str()}), None).await?;
+                *session = self.service_pair(pair).await?;
+            }
+            session.access.clone()
+        };
+        let decision = self.rpc(PANEL, "apps.availability.check", json!({
+            "app_instance_id": self.instance_id, "user_id": user
+        }), Some(&token)).await.map_err(|_| Unavailable)?;
+        if decision["app_id"] != self.app_id || decision["app_instance_id"] != self.instance_id || decision["owner_user_id"] != self.owner {
+            return Err(Unavailable);
         }
+        decision["allowed"].as_bool().ok_or(Unavailable)
+    }
+
+    pub async fn verify_user(&self, token: &str) -> Result<u64, AdminAuthError> {
+        let (name, _, exp) = self.verified_user(token).await?;
+        if !self.available(&name).await? { return Err(InvalidCredentials); }
         Ok(exp)
+    }
+
+    pub(super) async fn verified_user(&self, token: &str) -> Result<(String, String, u64), AdminAuthError> {
+        let exp = self.verify_session(token, "user").await?;
+        let claims = jwt_payload(token).ok_or(InvalidToken)?;
+        let subject = claims["sub"].as_str().ok_or(InvalidToken)?;
+        let identity = self.rpc(PANEL, "auth.current_identity", json!({}), Some(token)).await?;
+        self.validate_identity_for(&identity, subject)?;
+        if exp <= now()? { return Err(InvalidToken); }
+        let did = identity["did"].as_str().filter(|id| id.starts_with("did:") && id.len() <= 1024)
+            .ok_or(Unavailable)?;
+        Ok((subject.to_owned(), did.to_owned(), exp))
     }
 
     async fn verify_session(&self, token: &str, principal: &str) -> Result<u64, AdminAuthError> {
@@ -176,7 +220,9 @@ impl AppRuntime {
             return Err(InvalidToken);
         }
         if claims["principal_kind"] != principal
-            || claims["sub"] != self.owner
+            || (principal == "app" && claims["sub"] != self.owner)
+            || !claims["sub"].as_str().is_some_and(|s| !s.is_empty() && s.len() <= 64
+                && s.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || b"-_.".contains(&c)))
             || ["external", "restricted", "sudo"].iter().any(|key| {
                 claims.get(*key).is_some_and(|v| v.as_bool() != Some(false))
             })
@@ -190,7 +236,7 @@ impl AppRuntime {
         Ok(exp)
     }
 
-    pub(super) fn validate_identity(&self, identity: &Value) -> Result<(), AdminAuthError> {
+    pub(super) fn validate_identity_for(&self, identity: &Value, subject: &str) -> Result<(), AdminAuthError> {
         if identity["kind"].as_str().ok_or(Unavailable)? != "account" {
             return Err(InvalidCredentials);
         }
@@ -198,7 +244,7 @@ impl AppRuntime {
         let user_type = identity["user_type"].as_str().ok_or(Unavailable)?;
         let host = identity["zone_host"].as_str().ok_or(Unavailable)?;
         let restricted = identity["restricted"].as_bool().ok_or(Unavailable)?;
-        if user_id != self.owner
+        if user_id != subject
             || !matches!(user_type, "admin" | "user")
             || !host.trim_end_matches('.').eq_ignore_ascii_case(&self.zone_host)
             || restricted

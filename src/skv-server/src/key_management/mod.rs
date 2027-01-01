@@ -7,7 +7,7 @@ mod memory;
 mod openssh;
 mod rsa;
 mod session;
-mod storage;
+pub(crate) mod storage;
 mod types;
 
 use base64::{Engine, engine::general_purpose::STANDARD_NO_PAD};
