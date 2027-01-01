@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "output_dir": "../dapp_dist",
-  "pikg_file": "skv-1.0.4.pikg",
+  "pikg_file": "skv-1.0.5.pikg",
   "sub_pkgs": {
     "amd64_docker_image": {
       "selector": {"os": "linux", "arch": "x86_64"},

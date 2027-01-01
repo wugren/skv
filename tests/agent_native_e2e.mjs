@@ -10,7 +10,7 @@ import { pathToFileURL } from 'node:url';
 import { SecureChannel } from '../src/skv-server/console/wasm/secure-channel.js';
 
 export {
-  agentExchange, agentSignRequest, httpJson, loginData, readSshString,
+  adminLogin, agentExchange, agentSignRequest, freePort, httpJson, loginData, readSshString,
   setPrivateFileAcl, spawnTracked, sshString, stopProcess, verifyEd25519Blob, waitForOutput,
 };
 
@@ -178,15 +178,15 @@ function requireOk(response, label) {
   return response.json.result ?? response.json;
 }
 
-async function adminLogin(baseUrl) {
+async function adminLogin(baseUrl, username = ADMIN_USER, password = ADMIN_PASSWORD) {
   const nonce = randomBytes(32);
   const timestamp = Math.floor(Date.now() / 1000);
-  const inner = sha256(Buffer.from(ADMIN_PASSWORD, 'utf8'));
+  const inner = sha256(Buffer.from(password, 'utf8'));
   const outer = sha256(Buffer.concat([inner, Buffer.from(String(timestamp), 'utf8')]));
   const response = await httpJson(`${baseUrl}/account/login`, {
     method: 'POST',
     body: {
-      user_name: ADMIN_USER,
+      user_name: username,
       password: outer.toString('hex'),
       timestamp,
       login_nonce: b64url(nonce),
@@ -199,7 +199,7 @@ async function adminLogin(baseUrl) {
   const publicKey = decodeB64url(pair.proof_public_key);
   const key = hkdfSync('sha256', inner, nonce, 'skv-login-v1/server-proof', 32);
   const expected = createHmac('sha256', key).update(framed([
-    'skv-login-v1', ADMIN_USER, String(timestamp), nonce,
+    'skv-login-v1', username, String(timestamp), nonce,
     sha256(pair.session), sha256(pair.refresh_session), publicKey,
   ])).digest();
   if (!timingSafeEqual(expected, decodeB64url(pair.server_proof))) fail('invalid login proof');
@@ -382,7 +382,7 @@ function agentSignRequest(keyBlob, data, flags = 0) {
   return Buffer.concat([Buffer.from([13]), sshString(keyBlob), sshString(data), flag]);
 }
 
-function agentExchange(pipeName, payloads) {
+function agentExchange(pipeName, payloads, afterFirstReply) {
   return new Promise((resolvePromise, reject) => {
     const socket = net.connect(pipeName);
     let buffer = Buffer.alloc(0);
@@ -391,8 +391,12 @@ function agentExchange(pipeName, payloads) {
       socket.destroy();
       reject(new Error('agent pipe exchange timed out'));
     }, 10000);
+    const sendRemaining = () => {
+      for (const payload of payloads.slice(1)) socket.write(agentFrame(payload));
+    };
     socket.on('connect', () => {
-      for (const payload of payloads) socket.write(agentFrame(payload));
+      socket.write(agentFrame(payloads[0]));
+      if (!afterFirstReply) sendRemaining();
     });
     socket.on('data', (chunk) => {
       buffer = Buffer.concat([buffer, chunk]);
@@ -401,6 +405,10 @@ function agentExchange(pipeName, payloads) {
         if (buffer.length < 4 + length) break;
         replies.push(buffer.subarray(4, 4 + length));
         buffer = buffer.subarray(4 + length);
+        // Keep the same Agent connection while the test changes server policy.
+        if (replies.length === 1 && afterFirstReply) {
+          afterFirstReply(replies[0]).then(sendRemaining).catch(error => socket.destroy(error));
+        }
         if (replies.length === payloads.length) socket.end();
       }
     });

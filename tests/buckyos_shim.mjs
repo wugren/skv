@@ -12,7 +12,7 @@ const shim = fileURLToPath(new URL('../src/target/debug/skv-shim.exe', import.me
 const list = Buffer.from([11]);
 const failure = Buffer.from([5]);
 
-function bindFrame(sessionId) {
+export function bindFrame(sessionId) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const raw = Buffer.from(publicKey.export({ format: 'jwk' }).x, 'base64url');
   const blob = bytes => Buffer.concat([sshString('ssh-ed25519'), sshString(bytes)]);
